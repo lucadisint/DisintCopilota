@@ -348,19 +348,19 @@ object CopilotaSurfaceRenderer : SurfaceCallback {
         })
     }
 
-    private fun drawMiniMetric(c: Canvas, rect: RectF, title: String, value: String, sub: String, color: Int) {
+    private fun drawMiniMetric(c: Canvas, rect: RectF, title: String, value: String, sub: String, accentColor: Int) {
         c.drawRoundRect(rect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 30, 41, 59) })
         c.drawRoundRect(rect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color; style = Paint.Style.STROKE; strokeWidth = 1.6f
+            color = accentColor; style = Paint.Style.STROKE; strokeWidth = 1.6f
         })
         c.drawText(title, rect.left + 12f, rect.top + 26f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = Color.parseColor("#94A3B8"); textSize = 13f; typeface = Typeface.DEFAULT_BOLD
+            color = Color.parseColor("#94A3B8"); textSize = 13f; typeface = Typeface.DEFAULT_BOLD
         })
         c.drawText(value, rect.left + 12f, rect.top + 74f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color; textSize = 28f; typeface = Typeface.MONOSPACE
+            color = accentColor; textSize = 28f; typeface = Typeface.MONOSPACE
         })
         c.drawText(sub.take(20), rect.left + 12f, rect.bottom - 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = Color.parseColor("#E2E8F0"); textSize = 14f
+            color = Color.parseColor("#E2E8F0"); textSize = 14f
         })
     }
 
