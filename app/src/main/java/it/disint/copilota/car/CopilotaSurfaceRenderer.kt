@@ -88,11 +88,11 @@ object CopilotaSurfaceRenderer : SurfaceCallback {
 
             // Area sicura a destra del pannello sinistro di MapWithContentTemplate
             val va = visibleArea
-            val left = if (va != null && va.left > w * 0.25f) va.left.toFloat() + 14f else w * 0.42f
-            val right = (va?.right?.toFloat() ?: w) - 18f
-            val top = (va?.top?.toFloat() ?: 0f) + 14f
-            val bottom = (va?.bottom?.toFloat() ?: h) - 18f
-            if (right - left < 160f || bottom - top < 120f) return
+            val left = if (va != null && va.left > w * 0.20f) va.left.toFloat() + 10f else w * 0.48f
+            val right = (va?.right?.toFloat() ?: w) - 12f
+            val top = (va?.top?.toFloat() ?: 0f) + 10f
+            val bottom = (va?.bottom?.toFloat() ?: h) - 12f
+            if (right - left < 140f || bottom - top < 110f) return
 
             when (mode) {
                 SurfaceMode.FUEL30 -> drawFuel30(canvas, left, top, right, bottom)
@@ -108,283 +108,424 @@ object CopilotaSurfaceRenderer : SurfaceCallback {
         }
     }
 
-    private fun drawTopHud(c: Canvas, l: Float, t: Float, r: Float, tag: String, tagColor: Int, mid: String) {
-        val barH = 44f
-        val rect = RectF(l, t, r, t + barH)
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(225, 15, 23, 42) }
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(45, 255, 255, 255)
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f
+    /**
+     * Disegna una singola riga di testo garantendo che non superi MAI maxWidth:
+     * prima riduce leggermente il font (fino a minSize), poi tronca con "…".
+     */
+    private fun drawFitText(
+        c: Canvas,
+        text: String,
+        x: Float,
+        y: Float,
+        maxWidth: Float,
+        basePaint: Paint,
+        minSize: Float = 10f
+    ) {
+        if (text.isEmpty() || maxWidth <= 8f) return
+        val p = Paint(basePaint)
+        while (p.measureText(text) > maxWidth && p.textSize > minSize) {
+            p.textSize -= 1f
         }
-        c.drawRoundRect(rect, 22f, 22f, fill)
-        c.drawRoundRect(rect, 22f, 22f, stroke)
+        var out = text
+        if (p.measureText(out) > maxWidth) {
+            val ell = "…"
+            val ellW = p.measureText(ell)
+            var end = out.length
+            while (end > 1 && p.measureText(out, 0, end) + ellW > maxWidth) {
+                end--
+            }
+            out = out.substring(0, end).trimEnd() + ell
+        }
+        c.drawText(out, x, y, p)
+    }
+
+    /**
+     * Disegna testo su più righe dentro maxWidth, massimo maxLines righe, con ellissi sull'ultima.
+     */
+    private fun drawWrappedText(
+        c: Canvas,
+        text: String,
+        x: Float,
+        startY: Float,
+        maxWidth: Float,
+        maxLines: Int,
+        lineHeight: Float,
+        paint: Paint
+    ) {
+        if (text.isEmpty() || maxWidth <= 10f) return
+        val words = text.split(" ")
+        val lines = mutableListOf<String>()
+        var current = ""
+        for (word in words) {
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (paint.measureText(candidate) <= maxWidth) {
+                current = candidate
+            } else {
+                if (current.isNotEmpty()) lines.add(current)
+                current = word
+                if (lines.size == maxLines - 1) break
+            }
+        }
+        if (current.isNotEmpty() && lines.size < maxLines) {
+            // Se avanzano parole, accoda il resto e lascia a drawFitText l'ellissi
+            val consumedWords = lines.sumOf { it.split(" ").size }
+            val remaining = words.drop(consumedWords).joinToString(" ")
+            lines.add(remaining)
+        }
+        lines.take(maxLines).forEachIndexed { idx, line ->
+            drawFitText(c, line, x, startY + idx * lineHeight, maxWidth, paint, paint.textSize)
+        }
+    }
+
+    private fun scaleFor(availW: Float, availH: Float): Float {
+        val sw = availW / 440f
+        val sh = availH / 320f
+        return minOf(sw, sh).coerceIn(0.68f, 1.35f)
+    }
+
+    private fun drawTopHud(c: Canvas, l: Float, t: Float, r: Float, s: Float, tag: String, tagColor: Int, mid: String): Float {
+        val barH = (36f * s).coerceIn(28f, 44f)
+        val rect = RectF(l, t, r, t + barH)
+        c.drawRoundRect(rect, barH / 2f, barH / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(230, 15, 23, 42) })
+        c.drawRoundRect(rect, barH / 2f, barH / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(55, 255, 255, 255); style = Paint.Style.STROKE; strokeWidth = 1.4f
+        })
+
+        val pad = 12f * s
+        val cy = t + barH * 0.65f
 
         val pTag = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = tagColor
-            textSize = 18f
+            textSize = (15.5f * s).coerceIn(11f, 19f)
             typeface = Typeface.DEFAULT_BOLD
         }
-        c.drawText(tag, l + 18f, t + 28f, pTag)
-
-        val pMid = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#E2E8F0")
-            textSize = 17f
-        }
-        c.drawText(mid, l + (r - l) * 0.42f, t + 28f, pMid)
+        val tagMaxW = (r - l) * 0.36f
+        drawFitText(c, tag, l + pad, cy, tagMaxW, pTag, 10f)
+        val tagActualW = minOf(pTag.measureText(tag), tagMaxW)
 
         val timeStr = SimpleDateFormat("HH:mm", Locale.ITALY).format(Date())
         val pTime = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#FBBF24")
-            textSize = 19f
+            textSize = (16f * s).coerceIn(11.5f, 19f)
             typeface = Typeface.MONOSPACE
             textAlign = Paint.Align.RIGHT
         }
-        c.drawText(timeStr, r - 18f, t + 28f, pTime)
+        val timeW = pTime.measureText(timeStr)
+        c.drawText(timeStr, r - pad, cy, pTime)
+
+        val midLeft = l + pad + tagActualW + 10f * s
+        val midRight = r - pad - timeW - 10f * s
+        val midMaxW = midRight - midLeft
+        if (midMaxW > 30f) {
+            val pMid = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#E2E8F0")
+                textSize = (14.5f * s).coerceIn(10.5f, 17f)
+            }
+            drawFitText(c, mid, midLeft, cy, midMaxW, pMid, 10f)
+        }
+        return t + barH
     }
 
     private fun drawFuel30(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
-        val data = fuelData
-        drawTopHud(c, l, t, r, "BENZINA 30 KM", Color.parseColor("#34D399"), data?.fuel ?: "Caricamento…")
-
-        val bodyT = t + 58f
         val w = r - l
-        val bannerH = 92f
+        val h = b - t
+        val s = scaleFor(w, h)
+        val gap = (10f * s).coerceIn(6f, 14f)
+
+        val hudBot = drawTopHud(c, l, t, r, s, "BENZINA 30 KM", Color.parseColor("#34D399"), fuelData?.fuel ?: "Caricamento…")
+        val bodyT = hudBot + gap
+        val remH = b - bodyT
+        val bannerH = (remH * 0.36f).coerceIn(58f, 92f)
         val bannerRect = RectF(l, bodyT, r, bodyT + bannerH)
-        c.drawRoundRect(bannerRect, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(215, 6, 78, 59)
-        })
-        c.drawRoundRect(bannerRect, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#34D399")
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
+
+        c.drawRoundRect(bannerRect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(215, 6, 78, 59) })
+        c.drawRoundRect(bannerRect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#34D399"); style = Paint.Style.STROKE; strokeWidth = 1.6f
         })
 
-        val pSmall = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#A7F3D0"); textSize = 16f; typeface = Typeface.DEFAULT_BOLD }
-        val pBig = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 34f; typeface = Typeface.DEFAULT_BOLD }
-        val pSub = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#D1FAE5"); textSize = 18f }
+        val pad = 12f * s
+        val innerW = w - pad * 2
+        val pSmall = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#A7F3D0"); textSize = (13f * s).coerceIn(10f, 16f); typeface = Typeface.DEFAULT_BOLD }
+        val pBig = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = (26f * s).coerceIn(18f, 34f); typeface = Typeface.DEFAULT_BOLD }
+        val pSub = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#D1FAE5"); textSize = (14f * s).coerceIn(11f, 18f) }
 
+        val data = fuelData
         if (data == null || data.bestZone == null) {
-            c.drawText("SCANSIONE DISTRIBUTORI NEL RAGGIO 30 KM…", l + 20f, bodyT + 38f, pSmall)
-            c.drawText("Ricerca GPS in corso", l + 20f, bodyT + 74f, pSub)
+            drawFitText(c, "SCANSIONE RAGGIO 30 KM…", l + pad, bodyT + bannerH * 0.38f, innerW, pSmall)
+            drawFitText(c, "Ricerca distributori GPS in corso", l + pad, bodyT + bannerH * 0.76f, innerW, pSub)
             return
         }
 
         val diff = data.diffPerLiter
         val save = data.savings50L
-        c.drawText("CONFRONTO RAGGIO ${data.radiusKm} KM (${data.totalZoneCount} ZONA · ${data.totalHighwayCount} AUTOSTRADA)", l + 18f, bodyT + 28f, pSmall)
+        drawFitText(c, "RAGGIO ${data.radiusKm} KM · ${data.totalZoneCount} ZONA · ${data.totalHighwayCount} AUTOSTR.", l + pad, bodyT + bannerH * 0.30f, innerW, pSmall)
         if (diff != null && diff > 0.01) {
-            c.drawText(String.format(Locale.ITALY, "-%.2f €/L", diff), l + 18f, bodyT + 72f, pBig)
-            c.drawText("≈ ${save ?: 0} € risparmiati su un pieno (50 L)", l + 185f, bodyT + 68f, pSub)
+            val headline = String.format(Locale.ITALY, "-%.2f €/L  (≈ %d € su 50 L)", diff, save ?: 0)
+            drawFitText(c, headline, l + pad, bodyT + bannerH * 0.78f, innerW, pBig, 13f)
         } else {
             val zPrice = data.bestZone.priceFor(data.fuel) ?: 0.0
-            c.drawText(String.format(Locale.ITALY, "%.3f €/L", zPrice), l + 18f, bodyT + 72f, pBig)
-            c.drawText("Miglior prezzo in zona entro 30 km", l + 205f, bodyT + 68f, pSub)
+            val headline = String.format(Locale.ITALY, "%.3f €/L · Migliore in zona", zPrice)
+            drawFitText(c, headline, l + pad, bodyT + bannerH * 0.78f, innerW, pBig, 13f)
         }
 
-        // Due card affiancate: Zona vs Autostrada
-        val cardT = bodyT + bannerH + 14f
-        val cardH = (b - cardT).coerceAtLeast(110f)
-        val gap = 14f
+        val cardT = bodyT + bannerH + gap
+        val cardH = (b - cardT).coerceAtLeast(78f)
         val halfW = (w - gap) / 2f
 
-        drawFuelCard(
-            c, RectF(l, cardT, l + halfW, cardT + cardH),
+        drawInfoCard(
+            c, RectF(l, cardT, l + halfW, cardT + cardH), s,
             "MIGLIORE IN ZONA",
             "${data.bestZone.brand} · ${data.bestZone.city}",
             String.format(Locale.ITALY, "%.1f km dal GPS", data.bestZone.distKm),
             data.bestZone.priceFor(data.fuel)?.let { String.format(Locale.ITALY, "%.3f €", it) } ?: "N/D",
             Color.parseColor("#34D399"),
-            Color.argb(50, 16, 185, 129)
+            Color.argb(55, 16, 185, 129)
         )
 
         val hwy = data.bestHighway
-        drawFuelCard(
-            c, RectF(l + halfW + gap, cardT, r, cardT + cardH),
-            "IN AUTOSTRADA (≤30 KM)",
-            hwy?.let { "${it.brand} · ${it.name}" } ?: "Nessuna area nel raggio",
-            hwy?.let { String.format(Locale.ITALY, "%.1f km dal GPS", it.distKm) } ?: "Solo rete urbana/statale",
+        drawInfoCard(
+            c, RectF(l + halfW + gap, cardT, r, cardT + cardH), s,
+            "AUTOSTRADA ≤30 KM",
+            hwy?.let { "${it.brand} · ${it.name}" } ?: "Nessuna area",
+            hwy?.let { String.format(Locale.ITALY, "%.1f km dal GPS", it.distKm) } ?: "Solo rete locale",
             hwy?.priceFor(data.fuel)?.let { String.format(Locale.ITALY, "%.3f €", it) } ?: "—",
             Color.parseColor("#F87171"),
-            Color.argb(190, 30, 41, 59)
+            Color.argb(195, 30, 41, 59)
         )
     }
 
-    private fun drawFuelCard(
+    private fun drawInfoCard(
         c: Canvas,
         rect: RectF,
+        s: Float,
         header: String,
         title: String,
         sub: String,
-        price: String,
+        bigValue: String,
         accent: Int,
         bgColor: Int
     ) {
-        c.drawRoundRect(rect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor })
-        c.drawRoundRect(rect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accent
-            style = Paint.Style.STROKE
-            strokeWidth = 1.8f
+        c.save()
+        c.drawRoundRect(rect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor })
+        c.drawRoundRect(rect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accent; style = Paint.Style.STROKE; strokeWidth = 1.6f
         })
-        val pH = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent; textSize = 15f; typeface = Typeface.DEFAULT_BOLD }
-        val pT = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 19f; typeface = Typeface.DEFAULT_BOLD }
-        val pS = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#CBD5E1"); textSize = 15f }
-        val pP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent; textSize = 36f; typeface = Typeface.MONOSPACE }
+        c.clipRect(rect)
 
-        c.drawText(header, rect.left + 14f, rect.top + 26f, pH)
-        c.drawText(title.take(24), rect.left + 14f, rect.top + 54f, pT)
-        c.drawText(sub.take(28), rect.left + 14f, rect.top + 78f, pS)
-        c.drawText(price, rect.left + 14f, rect.bottom - 22f, pP)
+        val pad = (10f * s).coerceIn(7f, 14f)
+        val maxW = rect.width() - pad * 2
+        val h = rect.height()
+
+        val pH = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent; textSize = (12.5f * s).coerceIn(9.5f, 15f); typeface = Typeface.DEFAULT_BOLD }
+        val pT = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = (15.5f * s).coerceIn(11f, 19f); typeface = Typeface.DEFAULT_BOLD }
+        val pS = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#CBD5E1"); textSize = (13f * s).coerceIn(10f, 15f) }
+        val pP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent; textSize = (28f * s).coerceIn(18f, 36f); typeface = Typeface.MONOSPACE }
+
+        drawFitText(c, header, rect.left + pad, rect.top + h * 0.20f, maxW, pH, 9f)
+        drawFitText(c, title, rect.left + pad, rect.top + h * 0.42f, maxW, pT, 10f)
+        drawFitText(c, sub, rect.left + pad, rect.top + h * 0.60f, maxW, pS, 9.5f)
+        drawFitText(c, bigValue, rect.left + pad, rect.bottom - h * 0.12f, maxW, pP, 14f)
+        c.restore()
     }
 
     private fun drawRouteAB(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val w = r - l
+        val h = b - t
+        val s = scaleFor(w, h)
+        val gap = (10f * s).coerceIn(6f, 14f)
         val rc = routeData
-        drawTopHud(c, l, t, r, "PERCORSO A → B", Color.parseColor("#FBBF24"), rc?.dest?.name ?: "Scegli Punto B")
 
-        val bodyT = t + 58f
-        val box = RectF(l, bodyT, r, bodyT + 150f)
-        c.drawRoundRect(box, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0C1526") })
-        c.drawRoundRect(box, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(40, 255, 255, 255); style = Paint.Style.STROKE; strokeWidth = 1.5f
+        val hudBot = drawTopHud(c, l, t, r, s, "PERCORSO A → B", Color.parseColor("#FBBF24"), rc?.dest?.name ?: "Scegli B")
+        val bodyT = hudBot + gap
+        val remH = b - bodyT
+        val mapH = (remH * 0.48f).coerceIn(76f, 150f)
+        val box = RectF(l, bodyT, r, bodyT + mapH)
+
+        c.save()
+        c.drawRoundRect(box, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0C1526") })
+        c.drawRoundRect(box, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(45, 255, 255, 255); style = Paint.Style.STROKE; strokeWidth = 1.4f
         })
+        c.clipRect(box)
 
-        val pLbl = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 19f; typeface = Typeface.DEFAULT_BOLD }
+        val pad = 12f * s
+        val innerW = w - pad * 2
+        val pLbl = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = (15.5f * s).coerceIn(11f, 19f); typeface = Typeface.DEFAULT_BOLD }
+
         if (rc == null) {
-            c.drawText("Punto A: GPS rilevato automaticamente", l + 20f, bodyT + 55f, pLbl)
-            c.drawText("Tocca 'Scegli Punto B' a sinistra per confrontare", l + 20f, bodyT + 92f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#94A3B8"); textSize = 17f
+            drawFitText(c, "A: GPS rilevato automaticamente", l + pad, bodyT + mapH * 0.38f, innerW, pLbl)
+            drawFitText(c, "Tocca 'Scegli Punto B' a sinistra", l + pad, bodyT + mapH * 0.70f, innerW, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#94A3B8"); textSize = (14f * s).coerceIn(10.5f, 17f)
             })
+            c.restore()
             return
         }
 
-        c.drawText("A: Posizione GPS  ━━▶  B: ${rc.dest.name}", l + 18f, bodyT + 34f, pLbl)
+        drawFitText(c, "A: GPS  ━━▶  B: ${rc.dest.name}", l + pad, bodyT + mapH * 0.24f, innerW, pLbl)
 
-        // Due archi stilizzati (Autostrada sopra, Statale sotto)
         val pathTop = Path().apply {
-            moveTo(l + 28f, bodyT + 95f)
-            quadTo((l + r) / 2f, bodyT + 46f, r - 28f, bodyT + 90f)
+            moveTo(l + pad + 8f, bodyT + mapH * 0.62f)
+            quadTo((l + r) / 2f, bodyT + mapH * 0.30f, r - pad - 8f, bodyT + mapH * 0.58f)
         }
         c.drawPath(pathTop, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (rc.recommendAlternative) Color.parseColor("#F59E0B") else Color.parseColor("#22C55E")
-            style = Paint.Style.STROKE
-            strokeWidth = 8f
-            strokeCap = Paint.Cap.ROUND
+            style = Paint.Style.STROKE; strokeWidth = 6f * s; strokeCap = Paint.Cap.ROUND
         })
 
         val pathBot = Path().apply {
-            moveTo(l + 28f, bodyT + 108f)
-            quadTo((l + r) / 2f, bodyT + 148f, r - 28f, bodyT + 104f)
+            moveTo(l + pad + 8f, bodyT + mapH * 0.72f)
+            quadTo((l + r) / 2f, bodyT + mapH * 0.96f, r - pad - 8f, bodyT + mapH * 0.68f)
         }
         c.drawPath(pathBot, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#10B981")
-            style = Paint.Style.STROKE
-            strokeWidth = 7f
-            strokeCap = Paint.Cap.ROUND
+            style = Paint.Style.STROKE; strokeWidth = 5.5f * s; strokeCap = Paint.Cap.ROUND
         })
+        c.restore()
 
-        val cardT = bodyT + 164f
-        val cardH = (b - cardT).coerceAtLeast(88f)
-        val halfW = (r - l - 14f) / 2f
+        val cardT = bodyT + mapH + gap
+        val cardH = (b - cardT).coerceAtLeast(70f)
+        val halfW = (w - gap) / 2f
         val hwy = rc.highway
         val alt = rc.alternative
 
-        drawFuelCard(
-            c, RectF(l, cardT, l + halfW, cardT + cardH),
-            "AUTOSTRADA / VELOCE",
-            hwy?.let { String.format(Locale.ITALY, "%.0f km · Con pedaggi", it.distanceKm) } ?: "N/D",
+        drawInfoCard(
+            c, RectF(l, cardT, l + halfW, cardT + cardH), s,
+            "AUTOSTRADA",
+            hwy?.let { String.format(Locale.ITALY, "%.0f km · Pedaggio", it.distanceKm) } ?: "N/D",
             if (!rc.recommendAlternative) "Consigliata" else "Alternativa",
             hwy?.let { "${it.minutes} min" } ?: "—",
             if (!rc.recommendAlternative) Color.parseColor("#34D399") else Color.parseColor("#FBBF24"),
-            Color.argb(190, 30, 41, 59)
+            Color.argb(195, 30, 41, 59)
         )
 
-        drawFuelCard(
-            c, RectF(l + halfW + 14f, cardT, r, cardT + cardH),
-            "STATALE / NO PEDAGGI",
-            alt?.let { String.format(Locale.ITALY, "%.0f km · Gratis", it.distanceKm) } ?: "N/D",
-            if (rc.recommendAlternative) "Consigliata (Gratis)" else "Senza autostrada",
+        drawInfoCard(
+            c, RectF(l + halfW + gap, cardT, r, cardT + cardH), s,
+            "STATALE GRATIS",
+            alt?.let { String.format(Locale.ITALY, "%.0f km · No pedaggi", it.distanceKm) } ?: "N/D",
+            if (rc.recommendAlternative) "Consigliata" else "Senza autostrada",
             alt?.let { "${it.minutes} min" } ?: "—",
             Color.parseColor("#34D399"),
-            Color.argb(45, 16, 185, 129)
+            Color.argb(50, 16, 185, 129)
         )
     }
 
     private fun drawRadar(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
-        val d = radarData
-        drawTopHud(c, l, t, r, "RADAR GUIDA", Color.parseColor("#C084FC"), "$directionLabel · $speedKmh km/h")
-
-        val bodyT = t + 58f
         val w = r - l
-        val gap = 12f
+        val h = b - t
+        val s = scaleFor(w, h)
+        val gap = (8f * s).coerceIn(6f, 12f)
+        val d = radarData
+
+        val hudBot = drawTopHud(c, l, t, r, s, "RADAR GUIDA", Color.parseColor("#C084FC"), "$directionLabel · $speedKmh km/h")
+        val bodyT = hudBot + gap
+        val remH = b - bodyT
+        val ch = (remH * 0.56f).coerceIn(76f, 130f)
         val cw = (w - gap * 2f) / 3f
-        val ch = 125f
 
         val windColor = if (d?.windAlert == true) Color.parseColor("#EF4444") else Color.parseColor("#34D399")
         val iceColor = if (d?.iceRisk == true) Color.parseColor("#38BDF8") else Color.parseColor("#60A5FA")
 
-        drawMiniMetric(c, RectF(l, bodyT, l + cw, bodyT + ch), "VENTO / RAFFICHE",
+        drawMiniMetric(c, RectF(l, bodyT, l + cw, bodyT + ch), s,
+            "VENTO / RAFFICHE",
             d?.let { "${it.gustKmh} km/h" } ?: "—",
-            if (d?.windAlert == true) "Attenzione viadotti" else "Vento ${d?.windKmh ?: 0} km/h", windColor)
+            if (d?.windAlert == true) "Attenz. viadotti" else "Vento ${d?.windKmh ?: 0} km/h",
+            windColor)
 
-        drawMiniMetric(c, RectF(l + cw + gap, bodyT, l + cw * 2 + gap, bodyT + ch), "TEMP / GHIACCIO",
+        drawMiniMetric(c, RectF(l + cw + gap, bodyT, l + cw * 2 + gap, bodyT + ch), s,
+            "TEMP / GHIACCIO",
             d?.let { String.format(Locale.ITALY, "%.0f°C", it.tempC) } ?: "—",
-            if (d?.iceRisk == true) "Rischio ghiaccio!" else "Asfalto regolare", iceColor)
+            if (d?.iceRisk == true) "Rischio ghiaccio" else "Asfalto regolare",
+            iceColor)
 
-        drawMiniMetric(c, RectF(l + (cw + gap) * 2, bodyT, r, bodyT + ch), "VISIBILITÀ",
+        drawMiniMetric(c, RectF(l + (cw + gap) * 2, bodyT, r, bodyT + ch), s,
+            "VISIBILITÀ",
             d?.let { String.format(Locale.ITALY, "%.0f km", it.visibilityKm) } ?: "—",
-            d?.weatherDesc ?: "Caricamento…", Color.parseColor("#A78BFA"))
+            d?.weatherDesc ?: "Caricamento…",
+            Color.parseColor("#A78BFA"))
 
-        val stripT = bodyT + ch + 16f
+        val stripT = bodyT + ch + gap
         val strip = RectF(l, stripT, r, b)
-        c.drawRoundRect(strip, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 15, 23, 42) })
-        c.drawRoundRect(strip, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(90, 167, 139, 250); style = Paint.Style.STROKE; strokeWidth = 1.5f
+        c.save()
+        c.drawRoundRect(strip, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(205, 15, 23, 42) })
+        c.drawRoundRect(strip, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(95, 167, 139, 250); style = Paint.Style.STROKE; strokeWidth = 1.4f
         })
-        c.drawText("WEBCAM LUNGO LA TUA DIREZIONE ($directionLabel)", l + 18f, stripT + 32f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textSize = 17f; typeface = Typeface.DEFAULT_BOLD
-        })
-        c.drawText("Seleziona una webcam dal pannello a sinistra per lo snapshot live", l + 18f, stripT + 66f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#CBD5E1"); textSize = 16f
-        })
+        c.clipRect(strip)
+
+        val pad = 10f * s
+        val innerW = strip.width() - pad * 2
+        val sh = strip.height()
+        drawFitText(c, "WEBCAM LUNGO LA TUA DIREZIONE ($directionLabel)", strip.left + pad, strip.top + sh * 0.36f, innerW, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textSize = (14.5f * s).coerceIn(10.5f, 17f); typeface = Typeface.DEFAULT_BOLD
+        }, 10f)
+        drawFitText(c, "Seleziona una webcam a sinistra per lo snapshot live", strip.left + pad, strip.top + sh * 0.74f, innerW, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1"); textSize = (13.5f * s).coerceIn(10f, 16f)
+        }, 9.5f)
+        c.restore()
     }
 
-    private fun drawMiniMetric(c: Canvas, rect: RectF, title: String, value: String, sub: String, accentColor: Int) {
-        c.drawRoundRect(rect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 30, 41, 59) })
-        c.drawRoundRect(rect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor; style = Paint.Style.STROKE; strokeWidth = 1.6f
+    private fun drawMiniMetric(c: Canvas, rect: RectF, s: Float, title: String, value: String, sub: String, accentColor: Int) {
+        c.save()
+        c.drawRoundRect(rect, 11f, 11f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(205, 30, 41, 59) })
+        c.drawRoundRect(rect, 11f, 11f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor; style = Paint.Style.STROKE; strokeWidth = 1.5f
         })
-        c.drawText(title, rect.left + 12f, rect.top + 26f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#94A3B8"); textSize = 13f; typeface = Typeface.DEFAULT_BOLD
-        })
-        c.drawText(value, rect.left + 12f, rect.top + 74f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor; textSize = 28f; typeface = Typeface.MONOSPACE
-        })
-        c.drawText(sub.take(20), rect.left + 12f, rect.bottom - 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#E2E8F0"); textSize = 14f
-        })
+        c.clipRect(rect)
+
+        val pad = (8f * s).coerceIn(6f, 12f)
+        val maxW = rect.width() - pad * 2
+        val h = rect.height()
+
+        drawFitText(c, title, rect.left + pad, rect.top + h * 0.24f, maxW, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#94A3B8"); textSize = (11.5f * s).coerceIn(8.5f, 13.5f); typeface = Typeface.DEFAULT_BOLD
+        }, 8.5f)
+
+        drawFitText(c, value, rect.left + pad, rect.top + h * 0.62f, maxW, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor; textSize = (24f * s).coerceIn(15f, 28f); typeface = Typeface.MONOSPACE
+        }, 13f)
+
+        drawFitText(c, sub, rect.left + pad, rect.bottom - h * 0.14f, maxW, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E2E8F0"); textSize = (12f * s).coerceIn(9f, 14f)
+        }, 8.5f)
+        c.restore()
     }
 
     private fun drawBriefing(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
-        drawTopHud(c, l, t, r, "BRIEFING VOCALE", Color.parseColor("#38BDF8"), if (briefingActive) "Lettura TTS in corso…" else "Pronto")
-        val body = RectF(l, t + 58f, r, b)
-        c.drawRoundRect(body, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(215, 15, 23, 42) })
-        c.drawRoundRect(body, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#38BDF8"); style = Paint.Style.STROKE; strokeWidth = 1.8f
+        val w = r - l
+        val h = b - t
+        val s = scaleFor(w, h)
+        val gap = (10f * s).coerceIn(6f, 14f)
+
+        val hudBot = drawTopHud(c, l, t, r, s, "BRIEFING VOCALE", Color.parseColor("#38BDF8"), if (briefingActive) "Lettura TTS…" else "Pronto")
+        val body = RectF(l, hudBot + gap, r, b)
+        c.save()
+        c.drawRoundRect(body, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(215, 15, 23, 42) })
+        c.drawRoundRect(body, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#38BDF8"); style = Paint.Style.STROKE; strokeWidth = 1.6f
         })
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E2E8F0"); textSize = 19f }
-        val lines = briefingLines.ifEmpty { listOf("Premi 'Ascolta Briefing' per leggere carburanti 30 km, percorso A→B e radar guida.") }
-        var y = body.top + 44f
-        lines.take(5).forEach { line ->
-            c.drawText(line.take(56), body.left + 20f, y, p)
-            y += 42f
+        c.clipRect(body)
+
+        val pad = 12f * s
+        val maxW = body.width() - pad * 2
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E2E8F0"); textSize = (15f * s).coerceIn(11f, 18f) }
+        val lines = briefingLines.ifEmpty { listOf("Premi Briefing TTS per leggere carburanti 30 km, percorso A→B e radar guida.") }
+        val stepY = (body.height() - pad * 2) / maxOf(lines.size, 3)
+        var y = body.top + pad + p.textSize
+        lines.take(4).forEach { line ->
+            drawWrappedText(c, line, body.left + pad, y, maxW, 2, p.textSize * 1.25f, p)
+            y += stepY
         }
+        c.restore()
     }
 
     private fun drawWebcamPreview(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val w = r - l
+        val h = b - t
+        val s = scaleFor(w, h)
         val bmp = previewBitmap
         if (bmp != null && !bmp.isRecycled) {
             c.drawBitmap(bmp, null, RectF(l, t, r, b), Paint(Paint.FILTER_BITMAP_FLAG))
         }
-        drawTopHud(c, l, t, r, "● LIVE CAM", Color.parseColor("#EF4444"), previewTitle.take(26))
+        drawTopHud(c, l, t, r, s, "● LIVE CAM", Color.parseColor("#EF4444"), previewTitle)
     }
 }
