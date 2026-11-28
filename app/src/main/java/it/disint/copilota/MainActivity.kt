@@ -4,128 +4,132 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import it.disint.copilota.car.CopilotaCarUtils
-import it.disint.copilota.data.CopilotaApi
-import it.disint.copilota.data.CopilotaPrefs
+import it.disint.copilota.data.*
 import kotlinx.coroutines.*
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private lateinit var statusView: TextView
-    private lateinit var destInput: EditText
+
+    private enum class Tab { FUEL, ROUTE, RADAR, BRIEFING }
+    private var currentTab: Tab = Tab.FUEL
+
+    private lateinit var contentContainer: LinearLayout
+    private lateinit var subtitleHeader: TextView
+    private lateinit var tabButtons: Map<Tab, TextView>
+
+    private var fuelData: Fuel30Comparison? = null
+    private var routeData: RouteComparison? = null
+    private var radarData: DrivingConditions? = null
+    private var camsList: List<CamItem> = emptyList()
+    private var selectedFuel: String = "Benzina"
+    private var isLoading: Boolean = false
 
     private val gpsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        updateStatus()
+        loadAllData()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        selectedFuel = CopilotaPrefs.getDefaultFuel(this)
 
-        val root = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0A1224"))
-        }
-        val box = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 72, 48, 48)
+            setBackgroundColor(Color.parseColor("#0A101D"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
-        val title = TextView(this).apply {
+        // Top Bar
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(dp(16), dp(36), dp(16), dp(14))
+        }
+        val titleBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleBox.addView(TextView(this).apply {
             text = "Disint Copilota"
-            textSize = 26f
+            textSize = 21f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-        }
-        val sub = TextView(this).apply {
-            text = "Companion Android Auto · Carburanti 30 km, Percorso A→B, Radar Guida"
-            textSize = 14f
+        })
+        subtitleHeader = TextView(this).apply {
+            text = "Smartphone & Android Auto · GPS Live"
+            textSize = 12.5f
             setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, 8, 0, 28)
         }
+        titleBox.addView(subtitleHeader)
 
-        statusView = TextView(this).apply {
-            textSize = 15f
-            setTextColor(Color.parseColor("#34D399"))
-            setPadding(0, 0, 0, 24)
-        }
-
-        val btnGps = Button(this).apply {
-            text = "Concedi permesso GPS"
-            setOnClickListener {
-                gpsLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION
-                    )
-                )
-            }
-        }
-
-        val fuelLabel = TextView(this).apply {
-            text = "Carburante predefinito (raggio 30 km):"
-            textSize = 15f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(0, 32, 0, 8)
-        }
-
-        val spinner = Spinner(this).apply {
-            val fuels = CopilotaPrefs.FUEL_TYPES
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, fuels)
-            setSelection(fuels.indexOf(CopilotaPrefs.getDefaultFuel(this@MainActivity)).coerceAtLeast(0))
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, pos: Int, id: Long) {
-                    CopilotaPrefs.setDefaultFuel(this@MainActivity, fuels[pos])
-                }
-                override fun onNothingSelected(parent: AdapterView<*>?) {}
-            }
-        }
-
-        val destLabel = TextView(this).apply {
-            text = "Imposta Punto B rapido (oppure Condividi da Google Maps → Disint Copilota):"
-            textSize = 15f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(0, 32, 0, 8)
-        }
-
-        destInput = EditText(this).apply {
-            hint = "Es. Savona, Rapallo, Aeroporto Genova…"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#64748B"))
-        }
-
-        val btnSaveDest = Button(this).apply {
-            text = "Imposta Punto B per Android Auto"
-            setOnClickListener { resolveAndSaveDest(destInput.text.toString()) }
-        }
-
-        val note = TextView(this).apply {
-            text = "\nCollega il telefono all'auto: Disint Copilota apparirà tra le app Android Auto (Origini sconosciute attive)."
+        val btnRefresh = TextView(this).apply {
+            text = "↻ Aggiorna"
             textSize = 13f
-            setTextColor(Color.parseColor("#94A3B8"))
-            gravity = Gravity.START
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#34D399"))
+            background = pillBg("#112A28", "#34D399", 20)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setOnClickListener { loadAllData() }
         }
+        topBar.addView(titleBox)
+        topBar.addView(btnRefresh)
+        root.addView(topBar)
 
-        box.addView(title)
-        box.addView(sub)
-        box.addView(statusView)
-        box.addView(btnGps)
-        box.addView(fuelLabel)
-        box.addView(spinner)
-        box.addView(destLabel)
-        box.addView(destInput)
-        box.addView(btnSaveDest)
-        box.addView(note)
-        root.addView(box)
+        // Scrollable Body
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            isFillViewport = true
+        }
+        contentContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(20))
+        }
+        scroll.addView(contentContainer)
+        root.addView(scroll)
+
+        // Bottom Navigation Bar
+        val bottomNav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#070B14"))
+            setPadding(dp(8), dp(8), dp(8), dp(16))
+        }
+        val bFuel = makeTabButton("⛽\n30 km", Tab.FUEL)
+        val bRoute = makeTabButton("🛣\nA → B", Tab.ROUTE)
+        val bRadar = makeTabButton("◎\nRadar", Tab.RADAR)
+        val bBrief = makeTabButton("🔊\nVocale", Tab.BRIEFING)
+        tabButtons = mapOf(
+            Tab.FUEL to bFuel,
+            Tab.ROUTE to bRoute,
+            Tab.RADAR to bRadar,
+            Tab.BRIEFING to bBrief
+        )
+        tabButtons.values.forEach { bottomNav.addView(it) }
+        root.addView(bottomNav)
+
         setContentView(root)
 
         handleSharedIntent(intent)
-        updateStatus()
+        updateTabStyles()
+        renderCurrentTab()
+        loadAllData()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -136,36 +140,579 @@ class MainActivity : AppCompatActivity() {
     private fun handleSharedIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-            // Estrae la prima riga leggibile (Google Maps condivide "Nome luogo\nhttps://maps.app.goo.gl/...")
             val query = shared.lines().firstOrNull { it.isNotBlank() && !it.startsWith("http") } ?: shared
-            destInput.setText(query)
-            resolveAndSaveDest(query)
+            currentTab = Tab.ROUTE
+            updateTabStyles()
+            searchAndSelectDestination(query)
         }
     }
 
-    private fun resolveAndSaveDest(query: String) {
+    private fun makeTabButton(label: String, tab: Tab): TextView {
+        return TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(4), 0, dp(4), 0)
+            }
+            setOnClickListener {
+                currentTab = tab
+                updateTabStyles()
+                renderCurrentTab()
+            }
+        }
+    }
+
+    private fun updateTabStyles() {
+        tabButtons.forEach { (tab, btn) ->
+            val active = tab == currentTab
+            btn.setTextColor(if (active) Color.parseColor("#34D399") else Color.parseColor("#94A3B8"))
+            btn.background = if (active) pillBg("#132A2E", "#34D399", 12) else pillBg("#0F172A", "#1E293B", 12)
+        }
+    }
+
+    private fun hasGpsPermission(): Boolean {
+        val f = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val c = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        return f || c
+    }
+
+    private fun loadAllData() {
+        isLoading = true
+        val gps = CopilotaCarUtils.readGps(this)
+        subtitleHeader.text = if (hasGpsPermission()) {
+            "GPS Attivo · ${gps.directionLabel}"
+        } else {
+            "GPS non concesso (usa Genova di default)"
+        }
+        renderCurrentTab()
+
+        scope.launch {
+            val fuelJob = async { CopilotaApi.fetchFuel30Comparison(gps.lat, gps.lng, selectedFuel, 30) }
+            val radarJob = async { CopilotaApi.fetchDrivingConditions(gps.lat, gps.lng) }
+            val camsJob = async { CopilotaApi.fetchRoadCams(gps.bearing) }
+            val activeDest = CopilotaPrefs.getActiveDestination(this@MainActivity)
+            val routeJob = activeDest?.let { d -> async { CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, d) } }
+
+            fuelData = fuelJob.await()
+            radarData = radarJob.await()
+            camsList = camsJob.await()
+            if (routeJob != null) routeData = routeJob.await()
+            isLoading = false
+            renderCurrentTab()
+        }
+    }
+
+    private fun renderCurrentTab() {
+        contentContainer.removeAllViews()
+
+        if (!hasGpsPermission()) {
+            val gpsCard = makeCard("#1E1B4B", "#818CF8")
+            gpsCard.addView(TextView(this).apply {
+                text = "Permesso GPS non ancora attivo"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            })
+            gpsCard.addView(TextView(this).apply {
+                text = "Concedi la posizione per avere carburanti 30 km, percorso A → B e radar guida in tempo reale sia sul telefono che su Android Auto."
+                textSize = 13f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                setPadding(0, dp(4), 0, dp(10))
+            })
+            gpsCard.addView(makeActionButton("Concedi Permesso GPS", "#6366F1", Color.WHITE) {
+                gpsLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            })
+            contentContainer.addView(gpsCard)
+        }
+
+        when (currentTab) {
+            Tab.FUEL -> renderFuelTab()
+            Tab.ROUTE -> renderRouteTab()
+            Tab.RADAR -> renderRadarTab()
+            Tab.BRIEFING -> renderBriefingTab()
+        }
+    }
+
+    private fun renderFuelTab() {
+        // Fuel selector chips
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        CopilotaPrefs.FUEL_TYPES.forEach { fuel ->
+            val active = fuel == selectedFuel
+            chipRow.addView(TextView(this).apply {
+                text = fuel
+                gravity = Gravity.CENTER
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if (active) Color.parseColor("#052E16") else Color.parseColor("#CBD5E1"))
+                background = if (active) pillBg("#34D399", "#34D399", 20) else pillBg("#1E293B", "#334155", 20)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    selectedFuel = fuel
+                    CopilotaPrefs.setDefaultFuel(this@MainActivity, fuel)
+                    loadAllData()
+                }
+            })
+        }
+        contentContainer.addView(chipRow)
+
+        val d = fuelData
+        if (d == null) {
+            contentContainer.addView(makeLoadingCard("Scansione distributori $selectedFuel nel raggio di 30 km…"))
+            return
+        }
+
+        // Banner risparmio
+        val banner = makeCard("#064E3B", "#34D399")
+        banner.addView(TextView(this).apply {
+            text = "RAGGIO ${d.radiusKm} KM · ${d.totalZoneCount} ZONA · ${d.totalHighwayCount} AUTOSTRADA"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#A7F3D0"))
+        })
+        val diff = d.diffPerLiter
+        val save = d.savings50L
+        banner.addView(TextView(this).apply {
+            text = if (diff != null && diff > 0.01) {
+                String.format(Locale.ITALY, "-%.2f €/L  (≈ %d € su 50 L)", diff, save ?: 0)
+            } else {
+                d.bestZone?.priceFor(selectedFuel)?.let { String.format(Locale.ITALY, "Miglior prezzo: %.3f €/L", it) } ?: "Nessun dato"
+            }
+            textSize = 23f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(0, dp(4), 0, dp(4))
+        })
+        d.bestHighway?.let { hwy ->
+            val hp = hwy.priceFor(selectedFuel)?.let { String.format(Locale.ITALY, "%.3f €/L", it) } ?: "N/D"
+            banner.addView(TextView(this).apply {
+                text = "Confronto autostrada: ${hwy.brand} (${hwy.name}) a $hp (${String.format(Locale.ITALY, "%.1f", hwy.distKm)} km)"
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#D1FAE5"))
+            })
+        }
+        contentContainer.addView(banner)
+
+        // Lista impianti più economici in zona
+        contentContainer.addView(makeSectionTitle("TOP DISTRIBUTORI IN ZONA (TOCCA PER NAVIGARE)"))
+        if (d.allZoneSorted.isEmpty()) {
+            contentContainer.addView(makeLoadingCard("Nessun distributore trovato per $selectedFuel nel raggio di 30 km."))
+        } else {
+            d.allZoneSorted.take(8).forEachIndexed { idx, st ->
+                val price = st.priceFor(selectedFuel)?.let { String.format(Locale.ITALY, "%.3f €/L", it) } ?: "N/D"
+                val card = makeCard(if (idx == 0) "#0D2B24" else "#141C2E", if (idx == 0) "#34D399" else "#26334D")
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val leftCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                leftCol.addView(TextView(this).apply {
+                    text = (if (idx == 0) "★ " else "") + "${st.brand} · ${st.city}"
+                    textSize = 15f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                })
+                leftCol.addView(TextView(this).apply {
+                    text = "${st.address.take(36)} · ${String.format(Locale.ITALY, "%.1f km", st.distKm)}"
+                    textSize = 12.5f
+                    setTextColor(Color.parseColor("#94A3B8"))
+                })
+                row.addView(leftCol)
+                row.addView(TextView(this).apply {
+                    text = price
+                    textSize = 18f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(if (idx == 0) Color.parseColor("#34D399") else Color.parseColor("#E2E8F0"))
+                })
+                card.addView(row)
+                card.setOnClickListener { openPhoneMaps(st.lat, st.lng, "${st.brand} ${st.city}", false) }
+                contentContainer.addView(card)
+            }
+        }
+    }
+
+    private fun renderRouteTab() {
+        val searchCard = makeCard("#141C2E", "#3B82F6")
+        searchCard.addView(TextView(this).apply {
+            text = "PUNTO A (GPS ATTUALE) → SCEGLI PUNTO B"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#93C5FD"))
+        })
+
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val input = EditText(this).apply {
+            hint = "Es. Savona, Rapallo, Chiavari, Via Roma…"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+            background = pillBg("#0A101D", "#334155", 10)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+        }
+        val btnGo = TextView(this).apply {
+            text = "Calcola"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#052E16"))
+            background = pillBg("#34D399", "#34D399", 10)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener { searchAndSelectDestination(input.text.toString()) }
+        }
+        inputRow.addView(input)
+        inputRow.addView(btnGo)
+        searchCard.addView(inputRow)
+
+        searchCard.addView(TextView(this).apply {
+            text = "Suggerimento: puoi anche fare 'Condividi → Disint Copilota' da Google Maps!"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+        })
+        contentContainer.addView(searchCard)
+
+        // Risultato confronto A -> B
+        val rc = routeData
+        if (rc != null) {
+            val resCard = makeCard("#111B2E", "#FBBF24")
+            resCard.addView(TextView(this).apply {
+                text = "CONFRONTO LIVE: GPS → ${rc.dest.name.uppercase()}"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#FBBF24"))
+            })
+            resCard.addView(TextView(this).apply {
+                text = if (rc.recommendAlternative) "★ Consiglio: Statale (senza pedaggi)" else "★ Consiglio: Autostrada (più veloce)"
+                textSize = 17f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                setPadding(0, dp(4), 0, dp(10))
+            })
+
+            val cols = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            rc.highway?.let { hwy ->
+                val b = makeActionButton(
+                    "▶ Autostrada\n${hwy.minutes} min · ${String.format(Locale.ITALY, "%.0f", hwy.distanceKm)} km",
+                    "#1E293B", Color.WHITE
+                ) { openPhoneMaps(rc.dest.lat, rc.dest.lng, rc.dest.name, avoidTolls = false) }
+                (b.layoutParams as LinearLayout.LayoutParams).apply { width = 0; weight = 1f; rightMargin = dp(6) }
+                cols.addView(b)
+            }
+            rc.alternative?.let { alt ->
+                val b = makeActionButton(
+                    "▶ Statale Gratis\n${alt.minutes} min · ${String.format(Locale.ITALY, "%.0f", alt.distanceKm)} km",
+                    "#065F46", Color.WHITE
+                ) { openPhoneMaps(rc.dest.lat, rc.dest.lng, rc.dest.name, avoidTolls = true) }
+                (b.layoutParams as LinearLayout.LayoutParams).apply { width = 0; weight = 1f; leftMargin = dp(6) }
+                cols.addView(b)
+            }
+            resCard.addView(cols)
+            contentContainer.addView(resCard)
+        }
+
+        // Recenti / Rapide
+        contentContainer.addView(makeSectionTitle("DESTINAZIONI RECENTI / RAPIDE"))
+        CopilotaPrefs.getRecents(this).forEach { dest ->
+            val card = makeCard("#141C2E", "#26334D")
+            card.addView(TextView(this).apply {
+                text = "📍 ${dest.name}"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            })
+            card.addView(TextView(this).apply {
+                text = dest.subtitle
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#94A3B8"))
+            })
+            card.setOnClickListener { computeRouteFor(dest) }
+            contentContainer.addView(card)
+        }
+    }
+
+    private fun renderRadarTab() {
+        val d = radarData
+        if (d == null) {
+            contentContainer.addView(makeLoadingCard("Caricamento condizioni guida e webcam…"))
+            return
+        }
+
+        val metricsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        metricsRow.addView(makeMetricBox("VENTO/RAFFICHE", "${d.gustKmh} km/h",
+            if (d.windAlert) "⚠ Viadotti" else "Vento ${d.windKmh}",
+            if (d.windAlert) "#EF4444" else "#34D399"))
+        metricsRow.addView(makeMetricBox("TEMP/ASFALTO", String.format(Locale.ITALY, "%.0f°C", d.tempC),
+            if (d.iceRisk) "❄ Ghiaccio!" else "Regolare",
+            "#38BDF8"))
+        metricsRow.addView(makeMetricBox("VISIBILITÀ", String.format(Locale.ITALY, "%.0f km", d.visibilityKm),
+            d.weatherDesc.take(12),
+            "#A78BFA"))
+        contentContainer.addView(metricsRow)
+
+        // Box anteprima webcam selezionata
+        val previewBox = makeCard("#0F172A", "#8B5CF6").apply { visibility = View.GONE }
+        val previewTitle = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, dp(8))
+        }
+        val previewImg = ImageView(this).apply {
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(210))
+        }
+        previewBox.addView(previewTitle)
+        previewBox.addView(previewImg)
+        contentContainer.addView(previewBox)
+
+        contentContainer.addView(makeSectionTitle("WEBCAM LUNGO LA TUA DIREZIONE (TOCCA PER LIVE)"))
+        camsList.forEach { cam ->
+            val card = makeCard("#141C2E", "#26334D")
+            card.addView(TextView(this).apply {
+                text = "📷 ${cam.name}"
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            })
+            card.addView(TextView(this).apply {
+                text = "${cam.zoneTitle} · Tocca per snapshot live"
+                textSize = 12f
+                setTextColor(Color.parseColor("#94A3B8"))
+            })
+            card.setOnClickListener {
+                previewBox.visibility = View.VISIBLE
+                previewTitle.text = "● LIVE: ${cam.name} (caricamento…)"
+                scope.launch {
+                    val bmp = CopilotaApi.downloadBitmap(cam.url, 800, 450, cam.noRef)
+                    if (bmp != null) {
+                        previewImg.setImageBitmap(bmp)
+                        previewTitle.text = "● LIVE: ${cam.name}"
+                    } else {
+                        previewTitle.text = "Snapshot non disponibile al momento"
+                    }
+                }
+            }
+            contentContainer.addView(card)
+        }
+    }
+
+    private fun renderBriefingTab() {
+        val card = makeCard("#0F1E36", "#38BDF8")
+        card.addView(TextView(this).apply {
+            text = "BRIEFING VOCALE 1-TAP"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+        })
+        card.addView(TextView(this).apply {
+            text = "Legge ad alta voce il miglior prezzo carburante nel raggio di 30 km (vs autostrada), il percorso A → B attivo e le condizioni vento/asfalto."
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, dp(6), 0, dp(14))
+        })
+
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bPlay = makeActionButton("▶ Ascolta Briefing Ora", "#38BDF8", Color.parseColor("#082F49")) {
+            speakBriefingNow()
+        }
+        (bPlay.layoutParams as LinearLayout.LayoutParams).apply { width = 0; weight = 1f; rightMargin = dp(6) }
+        val bStop = makeActionButton("⏹ Ferma", "#1E293B", Color.WHITE) {
+            CopilotaCarUtils.stopSpeaking()
+        }
+        (bStop.layoutParams as LinearLayout.LayoutParams).apply { width = ViewGroup.LayoutParams.WRAP_CONTENT; leftMargin = dp(6) }
+        btnRow.addView(bPlay)
+        btnRow.addView(bStop)
+        card.addView(btnRow)
+        contentContainer.addView(card)
+
+        // Info Android Auto
+        val aaCard = makeCard("#141C2E", "#26334D")
+        aaCard.addView(TextView(this).apply {
+            text = "Stesso APK per Smartphone & Android Auto"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+        aaCard.addView(TextView(this).apply {
+            text = "Tutto ciò che imposti qui (carburante predefinito e Punto B) è sincronizzato istantaneamente anche sullo schermo della tua auto quando colleghi Android Auto."
+            textSize = 13f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(4), 0, 0)
+        })
+        contentContainer.addView(aaCard)
+    }
+
+    private fun speakBriefingNow() {
+        val sb = StringBuilder("Briefing Disint Copilota. ")
+        fuelData?.bestZone?.let { bz ->
+            val p = bz.priceFor(selectedFuel)
+            sb.append("Carburanti 30 chilometri: miglior $selectedFuel da ${bz.brand} a ${bz.city}, ${String.format(Locale.ITALY, "%.2f", p)} euro al litro. ")
+            val save = fuelData?.savings50L
+            if (save != null && save > 1) sb.append("Risparmi circa $save euro sul pieno rispetto all'autostrada. ")
+        }
+        routeData?.let { r ->
+            val opt = if (r.recommendAlternative) r.alternative else r.highway
+            sb.append("Verso ${r.dest.name}, consigliata ${opt?.label ?: "la via principale"}, circa ${opt?.minutes ?: 0} minuti. ")
+        }
+        radarData?.let { rad ->
+            val cond = when {
+                rad.windAlert -> "Attenzione raffiche a ${rad.gustKmh} chilometri orari sui viadotti."
+                rad.iceRisk -> "Attenzione rischio ghiaccio con ${rad.tempC.toInt()} gradi."
+                else -> "${rad.weatherDesc}, ${rad.tempC.toInt()} gradi, vento ${rad.windKmh} chilometri orari."
+            }
+            sb.append("Condizioni guida: $cond")
+        }
+        CopilotaCarUtils.speak(this, sb.toString())
+        Toast.makeText(this, "Lettura briefing avviata", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun searchAndSelectDestination(query: String) {
         val q = query.trim()
         if (q.length < 2) return
-        statusView.text = "Ricerca destinazione \"$q\"…"
+        Toast.makeText(this, "Ricerca \"$q\"…", Toast.LENGTH_SHORT).show()
         val gps = CopilotaCarUtils.readGps(this)
         scope.launch {
             val found = CopilotaApi.searchPlaces(q, gps.lat, gps.lng)
             val first = found.firstOrNull()
             if (first != null) {
-                CopilotaPrefs.setActiveDestination(this@MainActivity, first)
-                Toast.makeText(this@MainActivity, "Punto B pronto in plancia: ${first.name}", Toast.LENGTH_LONG).show()
+                computeRouteFor(first)
             } else {
                 Toast.makeText(this@MainActivity, "Destinazione non trovata", Toast.LENGTH_SHORT).show()
             }
-            updateStatus()
         }
     }
 
-    private fun updateStatus() {
-        val hasGps = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val dest = CopilotaPrefs.getActiveDestination(this)?.name ?: "Non impostata (scegli in auto)"
-        statusView.text = "GPS: ${if (hasGps) "ATTIVO ✓" else "NON CONCESSO"}\nPunto B attivo: $dest"
+    private fun computeRouteFor(dest: SavedDestination) {
+        CopilotaPrefs.setActiveDestination(this, dest)
+        val gps = CopilotaCarUtils.readGps(this)
+        Toast.makeText(this, "Calcolo Autostrada vs Statale per ${dest.name}…", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            routeData = CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, dest)
+            renderCurrentTab()
+        }
     }
+
+    private fun openPhoneMaps(lat: Double, lng: Double, label: String, avoidTolls: Boolean) {
+        val uri = if (avoidTolls) {
+            Uri.parse("google.navigation:q=$lat,$lng&avoid=t")
+        } else {
+            Uri.parse("google.navigation:q=$lat,$lng")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply { setPackage("com.google.android.apps.maps") }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            val fallback = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(label)})"))
+            startActivity(fallback)
+        }
+    }
+
+    private fun makeCard(bgHex: String, borderHex: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillBg(bgHex, borderHex, 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+    }
+
+    private fun makeMetricBox(title: String, value: String, sub: String, accentHex: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillBg("#141C2E", accentHex, 12)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
+            addView(TextView(this@MainActivity).apply {
+                text = title
+                textSize = 10f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#94A3B8"))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = value
+                textSize = 19f
+                typeface = Typeface.MONOSPACE
+                setTextColor(Color.parseColor(accentHex))
+                setPadding(0, dp(4), 0, dp(2))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = sub
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#E2E8F0"))
+            })
+        }
+    }
+
+    private fun makeActionButton(label: String, bgHex: String, textColor: Int, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textColor)
+            background = pillBg(bgHex, bgHex, 10)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeSectionTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 11.5f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.parseColor("#94A3B8"))
+        setPadding(dp(2), dp(6), dp(2), dp(6))
+    }
+
+    private fun makeLoadingCard(msg: String): LinearLayout {
+        val c = makeCard("#141C2E", "#26334D")
+        c.addView(TextView(this).apply {
+            text = msg
+            textSize = 14f
+            setTextColor(Color.parseColor("#CBD5E1"))
+        })
+        return c
+    }
+
+    private fun pillBg(bgHex: String, strokeHex: String, radiusDp: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(bgHex))
+            setStroke(dp(1), Color.parseColor(strokeHex))
+            cornerRadius = dp(radiusDp).toFloat()
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
         super.onDestroy()
