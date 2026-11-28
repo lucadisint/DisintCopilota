@@ -15,6 +15,8 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import it.disint.copilota.car.CopilotaCarUtils
 import it.disint.copilota.data.*
 import kotlinx.coroutines.*
@@ -125,6 +127,14 @@ class MainActivity : AppCompatActivity() {
         root.addView(bottomNav)
 
         setContentView(root)
+
+        // Gestione sicura WindowInsets (Android 15 edge-to-edge: evita barre fuori schermo!)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            topBar.setPadding(dp(16), sys.top + dp(12), dp(16), dp(12))
+            bottomNav.setPadding(dp(8), dp(8), dp(8), sys.bottom + dp(10))
+            insets
+        }
 
         handleSharedIntent(intent)
         updateTabStyles()
@@ -596,7 +606,7 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Ricerca \"$q\"…", Toast.LENGTH_SHORT).show()
         val gps = CopilotaCarUtils.readGps(this)
         scope.launch {
-            val found = CopilotaApi.searchPlaces(q, gps.lat, gps.lng)
+            val found = CopilotaApi.searchPlaces(this@MainActivity, q, gps.lat, gps.lng)
             val first = found.firstOrNull()
             if (first != null) {
                 computeRouteFor(first)

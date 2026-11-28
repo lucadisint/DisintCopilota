@@ -1,14 +1,18 @@
 package it.disint.copilota.data
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.location.Geocoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -189,15 +193,63 @@ object CopilotaApi {
         )
     }
 
-    suspend fun searchPlaces(query: String, biasLat: Double, biasLng: Double): List<SavedDestination> =
+    @Suppress("DEPRECATION")
+    suspend fun searchPlaces(ctx: Context, query: String, biasLat: Double, biasLng: Double): List<SavedDestination> =
         withContext(Dispatchers.IO) {
             val q = query.trim()
             if (q.length < 2) return@withContext emptyList()
-            val enc = URLEncoder.encode(q, "UTF-8")
-            val url = "https://photon.komoot.io/api/?q=$enc&limit=6&lang=it&lat=$biasLat&lon=$biasLng"
-            val raw = httpGet(url, 8000) ?: return@withContext emptyList()
             val out = mutableListOf<SavedDestination>()
+
+            // 1) Android Geocoder nativo (Google Play Services: veloce e conosce ogni città/via in Italia)
             try {
+                if (Geocoder.isPresent()) {
+                    val geo = Geocoder(ctx.applicationContext, Locale.ITALY)
+                    val addrs = geo.getFromLocationName(q, 6)
+                    if (!addrs.isNullOrEmpty()) {
+                        for (a in addrs) {
+                            val title = listOfNotNull(
+                                a.featureName?.takeIf { !it.matches(Regex("^\\d+$")) },
+                                a.thoroughfare,
+                                a.locality
+                            ).firstOrNull { it.isNotBlank() } ?: q
+                            val sub = listOfNotNull(
+                                a.locality?.takeIf { !it.equals(title, true) },
+                                a.subAdminArea,
+                                a.adminArea
+                            ).distinct().joinToString(" · ")
+                            out.add(SavedDestination(title, sub.ifBlank { "Italia" }, a.latitude, a.longitude))
+                        }
+                        if (out.isNotEmpty()) return@withContext out
+                    }
+                }
+            } catch (_: Exception) {}
+
+            // 2) Fallback: OpenStreetMap Nominatim
+            try {
+                val enc = URLEncoder.encode(q, "UTF-8")
+                val nomUrl = "https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=it&limit=6&q=$enc"
+                val rawNom = httpGet(nomUrl, 9000)
+                if (!rawNom.isNullOrBlank()) {
+                    val arr = JSONArray(rawNom)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val lat = o.optString("lat").toDoubleOrNull() ?: continue
+                        val lng = o.optString("lon").toDoubleOrNull() ?: continue
+                        val display = o.optString("display_name", q)
+                        val parts = display.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                        val title = parts.firstOrNull() ?: q
+                        val sub = parts.drop(1).take(2).joinToString(" · ")
+                        out.add(SavedDestination(title, sub.ifBlank { "Italia" }, lat, lng))
+                    }
+                    if (out.isNotEmpty()) return@withContext out
+                }
+            } catch (_: Exception) {}
+
+            // 3) Fallback finale: Photon
+            try {
+                val enc = URLEncoder.encode(q, "UTF-8")
+                val url = "https://photon.komoot.io/api/?q=$enc&limit=6&lat=$biasLat&lon=$biasLng"
+                val raw = httpGet(url, 8000) ?: return@withContext emptyList()
                 val root = JSONObject(raw)
                 val feats = root.optJSONArray("features") ?: return@withContext emptyList()
                 for (i in 0 until feats.length()) {

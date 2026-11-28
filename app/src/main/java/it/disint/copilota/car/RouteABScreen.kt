@@ -167,7 +167,7 @@ class DestinationSearchScreen(
         val gps = CopilotaCarUtils.readGps(carContext)
         searchJob = scope.launch {
             delay(350)
-            val found = CopilotaApi.searchPlaces(q, gps.lat, gps.lng)
+            val found = CopilotaApi.searchPlaces(carContext, q, gps.lat, gps.lng)
             results = found
             isSearching = false
             invalidate()
