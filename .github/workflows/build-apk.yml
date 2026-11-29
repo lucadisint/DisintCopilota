@@ -24,9 +24,12 @@ jobs:
           gradle-version: '8.9'
 
       - name: Prepara keystore firma Release
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > /tmp/disint-upload-key.p12
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > /tmp/disint-upload-key.p12
+          fi
 
       - name: Compila APK (Debug) e AAB firmato (Play Store)
         env:
