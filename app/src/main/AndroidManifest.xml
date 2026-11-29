@@ -22,7 +22,7 @@
 
         <meta-data
             android:name="androidx.car.app.minCarApiLevel"
-            android:value="1" />
+            android:value="7" />
 
         <activity
             android:name=".MainActivity"
@@ -42,6 +42,7 @@
         <service
             android:name=".car.CopilotaCarAppService"
             android:exported="true"
+            android:icon="@mipmap/ic_launcher"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="androidx.car.app.CarAppService" />

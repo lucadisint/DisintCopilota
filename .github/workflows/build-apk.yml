@@ -1,4 +1,4 @@
-name: Compila APK Disint Copilota
+name: Compila APK & AAB Disint Copilota
 
 on:
   push:
@@ -23,11 +23,27 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Compila APK (Debug)
-        run: gradle assembleDebug
+      - name: Prepara keystore firma Release
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > /tmp/disint-upload-key.p12
+
+      - name: Compila APK (Debug) e AAB firmato (Play Store)
+        env:
+          KEYSTORE_FILE: /tmp/disint-upload-key.p12
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleDebug bundleRelease
 
       - name: Carica APK scaricabile
         uses: actions/upload-artifact@v4
         with:
           name: DisintCopilota-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Carica AAB firmato per Google Play Console
+        uses: actions/upload-artifact@v4
+        with:
+          name: DisintCopilota-AAB-PlayStore
+          path: app/build/outputs/bundle/release/app-release.aab
