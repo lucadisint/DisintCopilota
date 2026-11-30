@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "it.disint.copilota"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "it.disint.copilota"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 5
-        versionName = "1.2.0"
+        targetSdk = 36
+        versionCode = 6
+        versionName = "1.2.1"
     }
 
     signingConfigs {
