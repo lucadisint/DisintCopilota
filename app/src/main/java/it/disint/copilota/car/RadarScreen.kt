@@ -14,6 +14,7 @@ class RadarScreen(carContext: CarContext) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var cams: List<CamItem> = emptyList()
     private var loading: Boolean = true
+    private var lastUpdatedMs: Long = 0L
 
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -27,15 +28,18 @@ class RadarScreen(carContext: CarContext) : Screen(carContext) {
         val gps = CopilotaCarUtils.readGps(carContext)
         CopilotaSurfaceRenderer.directionLabel = gps.directionLabel
         CopilotaSurfaceRenderer.speedKmh = gps.speedKmh
+        CopilotaSurfaceRenderer.gpsUpdatedHHmm = gps.updatedHHmm
         CopilotaSurfaceRenderer.mode = SurfaceMode.RADAR
         CopilotaSurfaceRenderer.render()
         invalidate()
 
         scope.launch {
+            val (activeDest, _) = CopilotaApi.resolveActiveDestination(carContext, gps)
             val condJob = async { CopilotaApi.fetchDrivingConditions(gps.lat, gps.lng) }
-            val camJob = async { CopilotaApi.fetchRoadCams(gps.bearing) }
+            val camJob = async { CopilotaApi.fetchRoadCams(gps, activeDest) }
             CopilotaSurfaceRenderer.radarData = condJob.await()
             cams = camJob.await()
+            lastUpdatedMs = System.currentTimeMillis()
             loading = false
             CopilotaSurfaceRenderer.mode = SurfaceMode.RADAR
             CopilotaSurfaceRenderer.render()
@@ -49,7 +53,7 @@ class RadarScreen(carContext: CarContext) : Screen(carContext) {
             if (bmp != null) {
                 CopilotaSurfaceRenderer.previewBitmap?.recycle()
                 CopilotaSurfaceRenderer.previewBitmap = bmp
-                CopilotaSurfaceRenderer.previewTitle = cam.name
+                CopilotaSurfaceRenderer.previewTitle = "${cam.name} · ${cam.aheadTag}"
                 CopilotaSurfaceRenderer.mode = SurfaceMode.WEBCAM_PREVIEW
                 CopilotaSurfaceRenderer.render()
             }
@@ -62,7 +66,7 @@ class RadarScreen(carContext: CarContext) : Screen(carContext) {
             listBuilder.addItem(
                 Row.Builder()
                     .setTitle("Caricamento Radar Guida…")
-                    .addText("Vento, temperatura e webcam nella tua direzione")
+                    .addText("Posizione GPS reale e webcam davanti a te")
                     .build()
             )
         } else {
@@ -76,7 +80,7 @@ class RadarScreen(carContext: CarContext) : Screen(carContext) {
                             else -> "Condizioni OK · ${d?.tempC?.toInt() ?: 0}°C · Vento ${d?.windKmh ?: 0} km/h"
                         }
                     )
-                    .addText("${d?.weatherDesc ?: ""} · Tocca per vista Radar")
+                    .addText("${d?.weatherDesc ?: ""} · ${CopilotaSurfaceRenderer.directionLabel} · Vista Radar")
                     .setOnClickListener {
                         CopilotaSurfaceRenderer.mode = SurfaceMode.RADAR
                         CopilotaSurfaceRenderer.render()
@@ -88,15 +92,16 @@ class RadarScreen(carContext: CarContext) : Screen(carContext) {
                 listBuilder.addItem(
                     Row.Builder()
                         .setTitle("📷 ${cam.name}")
-                        .addText("${cam.zoneTitle} · Tocca per snapshot live")
+                        .addText("${cam.aheadTag} · ${cam.zoneTitle}")
                         .setOnClickListener { showCamLive(cam) }
                         .build()
                 )
             }
         }
 
+        val upd = if (lastUpdatedMs > 0L) " · Agg. ${CopilotaCarUtils.formatTime(lastUpdatedMs)}" else ""
         val listTemplate = ListTemplate.Builder()
-            .setTitle("Radar & Cam Avanti")
+            .setTitle("Radar & Cam$upd")
             .setHeaderAction(Action.BACK)
             .setSingleList(listBuilder.build())
             .build()

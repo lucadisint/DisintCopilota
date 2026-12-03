@@ -16,9 +16,11 @@ class CopilotaCarAppService : CarAppService() {
         return object : Session() {
             override fun onCreateScreen(intent: Intent): Screen {
                 CopilotaSurfaceRenderer.attach(carContext)
+                CopilotaCarUtils.startLiveGps(carContext)
                 lifecycle.addObserver(object : DefaultLifecycleObserver {
                     override fun onDestroy(owner: LifecycleOwner) {
                         CopilotaCarUtils.stopSpeaking()
+                        CopilotaCarUtils.stopLiveGps()
                         CopilotaSurfaceRenderer.clear()
                     }
                 })

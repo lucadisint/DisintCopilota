@@ -22,35 +22,47 @@ class RouteABScreen(carContext: CarContext) : Screen(carContext) {
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onResume(owner: LifecycleOwner) {
-                val latest = CopilotaPrefs.getActiveDestination(carContext)
-                if (latest != null && latest != activeDest) {
-                    activeDest = latest
-                    computeRoute(latest)
-                } else if (activeDest != null && comparison == null) {
-                    computeRoute(activeDest!!)
-                } else {
-                    CopilotaSurfaceRenderer.mode = SurfaceMode.ROUTE_AB
-                    CopilotaSurfaceRenderer.render()
-                }
+                syncAndCompute(forceRefresh = false)
             }
 
             override fun onDestroy(owner: LifecycleOwner) { scope.cancel() }
         })
         CopilotaSurfaceRenderer.mode = SurfaceMode.ROUTE_AB
         CopilotaSurfaceRenderer.render()
-        activeDest?.let { computeRoute(it) }
+        syncAndCompute(forceRefresh = true)
     }
 
-    private fun computeRoute(dest: SavedDestination) {
+    private fun syncAndCompute(forceRefresh: Boolean) {
+        val gps = CopilotaCarUtils.readGps(carContext)
+        CopilotaSurfaceRenderer.gpsUpdatedHHmm = gps.updatedHHmm
+        scope.launch {
+            val (resolved, fromMaps) = CopilotaApi.resolveActiveDestination(carContext, gps)
+            if (resolved != null) {
+                val changed = !resolved.name.equals(activeDest?.name, ignoreCase = true)
+                if (forceRefresh || changed || comparison == null) {
+                    computeRoute(resolved, fromMaps = fromMaps)
+                    return@launch
+                }
+            }
+            CopilotaSurfaceRenderer.mode = SurfaceMode.ROUTE_AB
+            CopilotaSurfaceRenderer.render()
+            invalidate()
+        }
+    }
+
+    private fun computeRoute(dest: SavedDestination, fromMaps: Boolean = false) {
         loading = true
         activeDest = dest
-        CopilotaPrefs.setActiveDestination(carContext, dest)
+        if (!fromMaps) {
+            CopilotaPrefs.setActiveDestination(carContext, dest)
+        }
         CopilotaSurfaceRenderer.mode = SurfaceMode.ROUTE_AB
         invalidate()
 
         val gps = CopilotaCarUtils.readGps(carContext)
+        CopilotaSurfaceRenderer.gpsUpdatedHHmm = gps.updatedHHmm
         scope.launch {
-            val res = CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, dest)
+            val res = CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, dest, fromMaps = fromMaps)
             comparison = res
             loading = false
             CopilotaSurfaceRenderer.routeData = res
@@ -63,14 +75,13 @@ class RouteABScreen(carContext: CarContext) : Screen(carContext) {
     override fun onGetTemplate(): Template {
         val listBuilder = ItemList.Builder()
 
-        // Prima riga sempre fissa: Cerca / Detta Punto B
         listBuilder.addItem(
             Row.Builder()
                 .setTitle("📍 Scegli / Detta Punto B")
-                .addText("Ricerca vocale o tastiera (qualsiasi meta)")
+                .addText("Ricerca vocale o lettura automatica da Google Maps")
                 .setOnClickListener {
                     screenManager.push(DestinationSearchScreen(carContext) { chosen ->
-                        computeRoute(chosen)
+                        computeRoute(chosen, fromMaps = false)
                     })
                 }
                 .build()
@@ -80,16 +91,17 @@ class RouteABScreen(carContext: CarContext) : Screen(carContext) {
         if (loading) {
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("Calcolo percorso verso ${activeDest?.name ?: ""}…")
-                    .addText("Confronto Autostrada vs Statale in corso")
+                    .setTitle("Calcolo verso ${activeDest?.name ?: ""}…")
+                    .addText("Confronto Autostrada vs Statale Gratis")
                     .build()
             )
         } else if (rc != null) {
             rc.highway?.let { hwy ->
+                val tag = if (!rc.recommendAlternative) "★ " else ""
                 listBuilder.addItem(
                     Row.Builder()
-                        .setTitle("▶ Autostrada: ${hwy.minutes} min")
-                        .addText("${String.format(Locale.ITALY, "%.0f km", hwy.distanceKm)} · Tocca per avviare navigatore")
+                        .setTitle("${tag}▶ Autostrada: ${hwy.minutes} min")
+                        .addText("${String.format(Locale.ITALY, "%.0f km", hwy.distanceKm)} · Pedaggio · Tocca per navigare")
                         .setOnClickListener {
                             CopilotaCarUtils.navigateTo(carContext, rc.dest.lat, rc.dest.lng, rc.dest.name, avoidTolls = false)
                         }
@@ -98,10 +110,17 @@ class RouteABScreen(carContext: CarContext) : Screen(carContext) {
             }
             rc.alternative?.let { alt ->
                 val tag = if (rc.recommendAlternative) "★ " else ""
+                val deltaStr = rc.deltaMinutes?.let { d ->
+                    when {
+                        d < 0 -> "${-d} min più veloce"
+                        d == 0 -> "stesso tempo"
+                        else -> "+$d min"
+                    }
+                } ?: "no pedaggi"
                 listBuilder.addItem(
                     Row.Builder()
                         .setTitle("${tag}▶ Statale: ${alt.minutes} min (Gratis)")
-                        .addText("${String.format(Locale.ITALY, "%.0f km", alt.distanceKm)} · Evita pedaggi")
+                        .addText("${String.format(Locale.ITALY, "%.0f km", alt.distanceKm)} · $deltaStr · Evita pedaggi")
                         .setOnClickListener {
                             CopilotaCarUtils.navigateTo(carContext, rc.dest.lat, rc.dest.lng, rc.dest.name, avoidTolls = true)
                         }
@@ -110,7 +129,6 @@ class RouteABScreen(carContext: CarContext) : Screen(carContext) {
             }
         }
 
-        // Aggiungi recenti fino a max 6 righe totali
         val usedRows = 1 + (if (loading) 1 else (if (rc?.highway != null) 1 else 0) + (if (rc?.alternative != null) 1 else 0))
         val slotsLeft = (6 - usedRows).coerceAtLeast(0)
         CopilotaPrefs.getRecents(carContext)
@@ -121,19 +139,33 @@ class RouteABScreen(carContext: CarContext) : Screen(carContext) {
                     Row.Builder()
                         .setTitle("Recente: ${rec.name}")
                         .addText(rec.subtitle)
-                        .setOnClickListener { computeRoute(rec) }
+                        .setOnClickListener { computeRoute(rec, fromMaps = false) }
                         .build()
                 )
             }
 
+        val upd = rc?.let { " · ${CopilotaCarUtils.formatTime(it.updatedAtMs)}" } ?: ""
+        val prefix = if (rc?.fromMaps == true) "Maps → " else "A → "
+        val title = activeDest?.let { "$prefix${it.name.take(15)}$upd" } ?: "Percorso A → B"
+
         val listTemplate = ListTemplate.Builder()
-            .setTitle(activeDest?.let { "A → ${it.name}" } ?: "Percorso A → B")
+            .setTitle(title)
             .setHeaderAction(Action.BACK)
             .setSingleList(listBuilder.build())
             .build()
 
+        val actionStrip = ActionStrip.Builder()
+            .addAction(
+                Action.Builder()
+                    .setTitle("Aggiorna")
+                    .setOnClickListener { syncAndCompute(forceRefresh = true) }
+                    .build()
+            )
+            .build()
+
         return MapWithContentTemplate.Builder()
             .setContentTemplate(listTemplate)
+            .setActionStrip(actionStrip)
             .build()
     }
 }

@@ -31,25 +31,38 @@ class HomeScreen(carContext: CarContext) : Screen(carContext) {
     private fun refreshAll() {
         val gps = CopilotaCarUtils.readGps(carContext)
         val fuel = CopilotaPrefs.getDefaultFuel(carContext)
-        val activeDest = CopilotaPrefs.getActiveDestination(carContext)
 
         CopilotaSurfaceRenderer.directionLabel = gps.directionLabel
         CopilotaSurfaceRenderer.speedKmh = gps.speedKmh
+        CopilotaSurfaceRenderer.gpsUpdatedHHmm = gps.updatedHHmm
         CopilotaSurfaceRenderer.mode = SurfaceMode.FUEL30
         CopilotaSurfaceRenderer.render()
 
         scope.launch {
-            val fuelJob = async { CopilotaApi.fetchFuel30Comparison(gps.lat, gps.lng, fuel, 30) }
+            val (activeDest, fromMaps) = CopilotaApi.resolveActiveDestination(carContext, gps)
             val radarJob = async { CopilotaApi.fetchDrivingConditions(gps.lat, gps.lng) }
             val routeJob = activeDest?.let { dest ->
-                async { CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, dest) }
+                async { CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, dest, fromMaps) }
             }
 
-            CopilotaSurfaceRenderer.fuelData = fuelJob.await()
-            CopilotaSurfaceRenderer.radarData = radarJob.await()
-            if (routeJob != null) {
-                CopilotaSurfaceRenderer.routeData = routeJob.await()
+            val routeRes = routeJob?.await()
+            if (routeRes != null) {
+                CopilotaSurfaceRenderer.routeData = routeRes
             }
+            val fuelRes = CopilotaApi.fetchFuel30Comparison(
+                gps = gps,
+                fuel = fuel,
+                radiusKm = 25,
+                activeDest = activeDest,
+                routePolyline = routeRes?.bestPolyline ?: emptyList()
+            )
+
+            CopilotaSurfaceRenderer.fuelData = fuelRes
+            CopilotaSurfaceRenderer.radarData = radarJob.await()
+            val freshGps = CopilotaCarUtils.readGps(carContext)
+            CopilotaSurfaceRenderer.directionLabel = freshGps.directionLabel
+            CopilotaSurfaceRenderer.speedKmh = freshGps.speedKmh
+            CopilotaSurfaceRenderer.gpsUpdatedHHmm = freshGps.updatedHHmm
             CopilotaSurfaceRenderer.render()
             invalidate()
         }
@@ -66,24 +79,41 @@ class HomeScreen(carContext: CarContext) : Screen(carContext) {
         if (fuel?.bestZone != null) {
             val p = fuel.bestZone.priceFor(fuel.fuel)
             val save = fuel.savings50L
+            val tag = fuel.bestZone.routeTag.ifBlank { "comodo" }
             val l1 = if (save != null && save > 1) {
-                "${fuel.fuel} 30 km: ${fuel.bestZone.brand} ${String.format(Locale.ITALY, "%.3f", p)} € (-$save € vs autostrada)"
+                "${fuel.fuel} ($tag): ${fuel.bestZone.brand} ${String.format(Locale.ITALY, "%.3f", p)} € (-$save € vs autostrada)"
             } else {
-                "${fuel.fuel} 30 km: ${fuel.bestZone.brand} a ${String.format(Locale.ITALY, "%.3f", p)} €"
+                "${fuel.fuel} ($tag): ${fuel.bestZone.brand} a ${String.format(Locale.ITALY, "%.3f", p)} €"
             }
             lines.add("1. $l1")
-            speech.append("Carburanti nel raggio di 30 chilometri: il più economico è ${fuel.bestZone.brand} a ${fuel.bestZone.city} a ${String.format(Locale.ITALY, "%.2f", p)} euro al litro. ")
+            speech.append("Carburanti sul tuo tragitto: il più economico è ${fuel.bestZone.brand} a ${fuel.bestZone.city}, a ${String.format(Locale.ITALY, "%.1f", fuel.bestZone.distKm)} chilometri, ${String.format(Locale.ITALY, "%.2f", p)} euro al litro. ")
             if (save != null && save > 1) {
                 speech.append("Risparmi circa $save euro sul pieno rispetto all'autostrada. ")
             }
         } else {
-            lines.add("1. Carburanti 30 km: dati in aggiornamento")
+            lines.add("1. Carburanti sul tragitto: dati in aggiornamento")
         }
 
         if (route != null) {
-            val best = if (route.recommendAlternative) route.alternative else route.highway
-            lines.add("2. Meta ${route.dest.name}: ${best?.label ?: "OK"} (${best?.minutes ?: 0} min)")
-            speech.append("Verso ${route.dest.name}: consigliata ${best?.label ?: "la via principale"}, circa ${best?.minutes ?: 0} minuti. ")
+            val hwy = route.highway
+            val alt = route.alternative
+            val delta = route.deltaMinutes
+            val summary = when {
+                hwy != null && alt != null && delta != null -> {
+                    val sign = if (delta >= 0) "+$delta" else "$delta"
+                    "Autostrada ${hwy.minutes} min · Statale ${alt.minutes} min ($sign min, gratis)"
+                }
+                hwy != null -> "Autostrada ${hwy.minutes} min"
+                alt != null -> "Statale ${alt.minutes} min"
+                else -> "Calcolo non disponibile"
+            }
+            lines.add("2. Meta ${route.dest.name}: $summary")
+            if (hwy != null && alt != null) {
+                val advice = if (route.recommendAlternative) "Consigliata la statale gratuita" else "Più veloce l'autostrada"
+                speech.append("Verso ${route.dest.name}: autostrada ${hwy.minutes} minuti, statale gratuita ${alt.minutes} minuti. $advice. ")
+            } else if (hwy != null) {
+                speech.append("Verso ${route.dest.name}: circa ${hwy.minutes} minuti in autostrada. ")
+            }
         } else {
             lines.add("2. Percorso A → B: nessuna meta impostata")
         }
@@ -111,7 +141,7 @@ class HomeScreen(carContext: CarContext) : Screen(carContext) {
 
         gridBuilder.addItem(
             GridItem.Builder()
-                .setTitle("Benzina 30 km")
+                .setTitle("Benzina Avanti")
                 .setImage(CopilotaCarUtils.badgeIcon("⛽", "#34D399"))
                 .setOnClickListener {
                     screenManager.push(Fuel30Screen(carContext))

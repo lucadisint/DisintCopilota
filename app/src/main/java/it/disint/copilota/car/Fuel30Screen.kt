@@ -38,8 +38,24 @@ class Fuel30Screen(carContext: CarContext) : Screen(carContext) {
         CopilotaSurfaceRenderer.mode = SurfaceMode.FUEL30
         invalidate()
         val gps = CopilotaCarUtils.readGps(carContext)
+        CopilotaSurfaceRenderer.directionLabel = gps.directionLabel
+        CopilotaSurfaceRenderer.speedKmh = gps.speedKmh
+        CopilotaSurfaceRenderer.gpsUpdatedHHmm = gps.updatedHHmm
+
         scope.launch {
-            val res = CopilotaApi.fetchFuel30Comparison(gps.lat, gps.lng, selectedFuel, 30)
+            val (activeDest, fromMaps) = CopilotaApi.resolveActiveDestination(carContext, gps)
+            var route = CopilotaSurfaceRenderer.routeData
+            if (activeDest != null && (route == null || !route.dest.name.equals(activeDest.name, true))) {
+                route = CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, activeDest, fromMaps)
+                CopilotaSurfaceRenderer.routeData = route
+            }
+            val res = CopilotaApi.fetchFuel30Comparison(
+                gps = gps,
+                fuel = selectedFuel,
+                radiusKm = 25,
+                activeDest = activeDest,
+                routePolyline = route?.bestPolyline ?: emptyList()
+            )
             data = res
             loading = false
             CopilotaSurfaceRenderer.fuelData = res
@@ -56,27 +72,28 @@ class Fuel30Screen(carContext: CarContext) : Screen(carContext) {
         if (loading && d == null) {
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("Scansione raggio 30 km…")
-                    .addText("Ricerca $selectedFuel in zona e autostrada")
+                    .setTitle("Ricerca benzinai sul tragitto…")
+                    .addText("Filtro $selectedFuel comodi avanti lungo la tua direzione")
                     .build()
             )
         } else if (d == null || d.bestZone == null) {
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("Nessun impianto trovato")
+                    .setTitle("Nessun impianto comodo trovato")
                     .addText("Riprova o cambia tipo carburante")
                     .build()
             )
         } else {
-            // Mostra i 5 più economici in zona (max 6 righe Android Auto)
+            // Mostra i 5 più economici COMODI sul tragitto (max 6 righe Android Auto)
             d.allZoneSorted.take(5).forEachIndexed { idx, st ->
                 val price = st.priceFor(selectedFuel)
                 val priceStr = price?.let { String.format(Locale.ITALY, "%.3f €/L", it) } ?: "N/D"
-                val tag = if (idx == 0) "★ MIGLIORE · " else ""
+                val tag = if (idx == 0) "★ " else ""
+                val routeBadge = st.routeTag.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
                 listBuilder.addItem(
                     Row.Builder()
                         .setTitle("$tag$priceStr · ${st.brand}")
-                        .addText("${st.city} · ${String.format(Locale.ITALY, "%.1f km", st.distKm)} · Tocca per navigare")
+                        .addText("${routeBadge}${st.city} · ${String.format(Locale.ITALY, "%.1f km", st.distKm)}")
                         .setOnClickListener {
                             CopilotaCarUtils.navigateTo(carContext, st.lat, st.lng, "${st.brand} ${st.city}")
                         }
@@ -88,7 +105,7 @@ class Fuel30Screen(carContext: CarContext) : Screen(carContext) {
                 listBuilder.addItem(
                     Row.Builder()
                         .setTitle("Autostrada: $hp · ${hwy.brand}")
-                        .addText("${hwy.name} · ${String.format(Locale.ITALY, "%.1f km", hwy.distKm)}")
+                        .addText("${hwy.name} · ${String.format(Locale.ITALY, "%.1f km avanti", hwy.distKm)}")
                         .setOnClickListener {
                             CopilotaCarUtils.navigateTo(carContext, hwy.lat, hwy.lng, hwy.name)
                         }
@@ -97,8 +114,9 @@ class Fuel30Screen(carContext: CarContext) : Screen(carContext) {
             }
         }
 
+        val upd = d?.let { " · Agg. ${CopilotaCarUtils.formatTime(it.updatedAtMs)}" } ?: ""
         val listTemplate = ListTemplate.Builder()
-            .setTitle("$selectedFuel · 30 km")
+            .setTitle("$selectedFuel$upd")
             .setHeaderAction(Action.BACK)
             .setSingleList(listBuilder.build())
             .build()

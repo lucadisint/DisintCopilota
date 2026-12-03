@@ -38,10 +38,12 @@ class MainActivity : AppCompatActivity() {
     private var camsList: List<CamItem> = emptyList()
     private var selectedFuel: String = "Benzina"
     private var isLoading: Boolean = false
+    private var lastSyncMs: Long = 0L
 
     private val gpsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
+        CopilotaCarUtils.startLiveGps(this)
         loadAllData()
     }
 
@@ -113,7 +115,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#070B14"))
             setPadding(dp(8), dp(8), dp(8), dp(16))
         }
-        val bFuel = makeTabButton("⛽\n30 km", Tab.FUEL)
+        val bFuel = makeTabButton("⛽\nAvanti", Tab.FUEL)
         val bRoute = makeTabButton("🛣\nA → B", Tab.ROUTE)
         val bRadar = makeTabButton("◎\nRadar", Tab.RADAR)
         val bBrief = makeTabButton("🔊\nVocale", Tab.BRIEFING)
@@ -128,7 +130,6 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(root)
 
-        // Gestione sicura WindowInsets (Android 15 edge-to-edge: evita barre fuori schermo!)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             topBar.setPadding(dp(16), sys.top + dp(12), dp(16), dp(12))
@@ -139,7 +140,17 @@ class MainActivity : AppCompatActivity() {
         handleSharedIntent(intent)
         updateTabStyles()
         renderCurrentTab()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (hasGpsPermission()) CopilotaCarUtils.startLiveGps(this)
         loadAllData()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        CopilotaCarUtils.stopLiveGps()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -193,24 +204,38 @@ class MainActivity : AppCompatActivity() {
         isLoading = true
         val gps = CopilotaCarUtils.readGps(this)
         subtitleHeader.text = if (hasGpsPermission()) {
-            "GPS Attivo · ${gps.directionLabel}"
+            "GPS ${gps.updatedHHmm} · ${gps.directionLabel}"
         } else {
             "GPS non concesso (usa Genova di default)"
         }
         renderCurrentTab()
 
         scope.launch {
-            val fuelJob = async { CopilotaApi.fetchFuel30Comparison(gps.lat, gps.lng, selectedFuel, 30) }
+            val (activeDest, fromMaps) = CopilotaApi.resolveActiveDestination(this@MainActivity, gps)
             val radarJob = async { CopilotaApi.fetchDrivingConditions(gps.lat, gps.lng) }
-            val camsJob = async { CopilotaApi.fetchRoadCams(gps.bearing) }
-            val activeDest = CopilotaPrefs.getActiveDestination(this@MainActivity)
-            val routeJob = activeDest?.let { d -> async { CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, d) } }
+            val camsJob = async { CopilotaApi.fetchRoadCams(gps, activeDest) }
+            val routeJob = activeDest?.let { d -> async { CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, d, fromMaps) } }
 
-            fuelData = fuelJob.await()
+            val rRes = routeJob?.await()
+            if (rRes != null) routeData = rRes
+
+            fuelData = CopilotaApi.fetchFuel30Comparison(
+                gps = gps,
+                fuel = selectedFuel,
+                radiusKm = 25,
+                activeDest = activeDest,
+                routePolyline = rRes?.bestPolyline ?: emptyList()
+            )
             radarData = radarJob.await()
             camsList = camsJob.await()
-            if (routeJob != null) routeData = routeJob.await()
+            lastSyncMs = System.currentTimeMillis()
             isLoading = false
+            val freshGps = CopilotaCarUtils.readGps(this@MainActivity)
+            subtitleHeader.text = if (hasGpsPermission()) {
+                "${freshGps.directionLabel} · Agg. ${CopilotaCarUtils.formatTime(lastSyncMs)} (GPS ${freshGps.updatedHHmm})"
+            } else {
+                "Agg. ${CopilotaCarUtils.formatTime(lastSyncMs)} · GPS disattivo"
+            }
             renderCurrentTab()
         }
     }
@@ -227,7 +252,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
             })
             gpsCard.addView(TextView(this).apply {
-                text = "Concedi la posizione per avere carburanti 30 km, percorso A → B e radar guida in tempo reale sia sul telefono che su Android Auto."
+                text = "Concedi la posizione per avere benzinai sul tragitto, percorso A → B e radar guida precisi su smartphone e Android Auto."
                 textSize = 13f
                 setTextColor(Color.parseColor("#CBD5E1"))
                 setPadding(0, dp(4), 0, dp(10))
@@ -236,6 +261,37 @@ class MainActivity : AppCompatActivity() {
                 gpsLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             })
             contentContainer.addView(gpsCard)
+        }
+
+        if (!MapsNavSync.isListenerEnabled(this)) {
+            val mapsCard = makeCard("#0F2438", "#38BDF8")
+            mapsCard.addView(TextView(this).apply {
+                text = "Collega destinazione Google Maps (1 tap)"
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            })
+            mapsCard.addView(TextView(this).apply {
+                text = "Attiva 'Accesso alle notifiche' per Disint Copilota: leggerà in automatico la meta attiva su Google Maps per calcolare Statale Gratis e benzinai lungo il tragitto."
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                setPadding(0, dp(4), 0, dp(10))
+            })
+            mapsCard.addView(makeActionButton("Attiva lettura Google Maps", "#38BDF8", Color.parseColor("#082F49")) {
+                MapsNavSync.openListenerSettings(this)
+            })
+            contentContainer.addView(mapsCard)
+        } else {
+            MapsNavSync.getActive(this)?.let { nav ->
+                val activeCard = makeCard("#0A2622", "#34D399")
+                activeCard.addView(TextView(this).apply {
+                    text = "📍 Google Maps attivo: ${nav.destination.ifBlank { "In navigazione" }} · ${nav.rawSummary} (Agg. ${nav.updatedHHmm()})"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor("#A7F3D0"))
+                })
+                contentContainer.addView(activeCard)
+            }
         }
 
         when (currentTab) {
@@ -247,7 +303,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderFuelTab() {
-        // Fuel selector chips
         val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -278,15 +333,14 @@ class MainActivity : AppCompatActivity() {
 
         val d = fuelData
         if (d == null) {
-            contentContainer.addView(makeLoadingCard("Scansione distributori $selectedFuel nel raggio di 30 km…"))
+            contentContainer.addView(makeLoadingCard("Scansione distributori $selectedFuel lungo il tragitto…"))
             return
         }
 
-        // Banner risparmio
         val banner = makeCard("#064E3B", "#34D399")
         banner.addView(TextView(this).apply {
-            text = "RAGGIO ${d.radiusKm} KM · ${d.totalZoneCount} ZONA · ${d.totalHighwayCount} AUTOSTRADA"
-            textSize = 11.5f
+            text = "${d.scopeLabel} · ${d.totalZoneCount} ZONA · ${d.totalHighwayCount} AUTOSTR. · AGG. ${CopilotaCarUtils.formatTime(d.updatedAtMs)}"
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#A7F3D0"))
         })
@@ -306,17 +360,16 @@ class MainActivity : AppCompatActivity() {
         d.bestHighway?.let { hwy ->
             val hp = hwy.priceFor(selectedFuel)?.let { String.format(Locale.ITALY, "%.3f €/L", it) } ?: "N/D"
             banner.addView(TextView(this).apply {
-                text = "Confronto autostrada: ${hwy.brand} (${hwy.name}) a $hp (${String.format(Locale.ITALY, "%.1f", hwy.distKm)} km)"
+                text = "Autostrada avanti: ${hwy.brand} (${hwy.name}) a $hp (${String.format(Locale.ITALY, "%.1f", hwy.distKm)} km)"
                 textSize = 12.5f
                 setTextColor(Color.parseColor("#D1FAE5"))
             })
         }
         contentContainer.addView(banner)
 
-        // Lista impianti più economici in zona
-        contentContainer.addView(makeSectionTitle("TOP DISTRIBUTORI IN ZONA (TOCCA PER NAVIGARE)"))
+        contentContainer.addView(makeSectionTitle("TOP DISTRIBUTORI COMODI (TOCCA PER NAVIGARE)"))
         if (d.allZoneSorted.isEmpty()) {
-            contentContainer.addView(makeLoadingCard("Nessun distributore trovato per $selectedFuel nel raggio di 30 km."))
+            contentContainer.addView(makeLoadingCard("Nessun distributore comodo trovato per $selectedFuel."))
         } else {
             d.allZoneSorted.take(8).forEachIndexed { idx, st ->
                 val price = st.priceFor(selectedFuel)?.let { String.format(Locale.ITALY, "%.3f €/L", it) } ?: "N/D"
@@ -335,8 +388,9 @@ class MainActivity : AppCompatActivity() {
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(Color.WHITE)
                 })
+                val routeTag = st.routeTag.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
                 leftCol.addView(TextView(this).apply {
-                    text = "${st.address.take(36)} · ${String.format(Locale.ITALY, "%.1f km", st.distKm)}"
+                    text = "${routeTag}${st.address.take(30)} · ${String.format(Locale.ITALY, "%.1f km", st.distKm)}"
                     textSize = 12.5f
                     setTextColor(Color.parseColor("#94A3B8"))
                 })
@@ -357,8 +411,8 @@ class MainActivity : AppCompatActivity() {
     private fun renderRouteTab() {
         val searchCard = makeCard("#141C2E", "#3B82F6")
         searchCard.addView(TextView(this).apply {
-            text = "PUNTO A (GPS ATTUALE) → SCEGLI PUNTO B"
-            textSize = 12f
+            text = "PUNTO A (GPS LIVE) → PUNTO B (MANUALE O GOOGLE MAPS)"
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#93C5FD"))
         })
@@ -393,25 +447,33 @@ class MainActivity : AppCompatActivity() {
         searchCard.addView(inputRow)
 
         searchCard.addView(TextView(this).apply {
-            text = "Suggerimento: puoi anche fare 'Condividi → Disint Copilota' da Google Maps!"
+            text = "Calcola sia Autostrada che Statale Gratis (e legge in automatico la meta attiva su Google Maps)."
             textSize = 11.5f
             setTextColor(Color.parseColor("#94A3B8"))
         })
         contentContainer.addView(searchCard)
 
-        // Risultato confronto A -> B
         val rc = routeData
         if (rc != null) {
             val resCard = makeCard("#111B2E", "#FBBF24")
+            val src = if (rc.fromMaps) "DA GOOGLE MAPS" else "CONFRONTO LIVE"
             resCard.addView(TextView(this).apply {
-                text = "CONFRONTO LIVE: GPS → ${rc.dest.name.uppercase()}"
-                textSize = 12f
+                text = "$src: GPS → ${rc.dest.name.uppercase()} · AGG. ${CopilotaCarUtils.formatTime(rc.updatedAtMs)}"
+                textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#FBBF24"))
             })
+            val deltaTxt = rc.deltaMinutes?.let { d ->
+                when {
+                    d < 0 -> "Statale ${-d} min PIÙ VELOCE e senza pedaggi!"
+                    d == 0 -> "Statale uguale all'autostrada e GRATIS!"
+                    else -> "Statale +$d min rispetto all'autostrada"
+                }
+            } ?: ""
             resCard.addView(TextView(this).apply {
-                text = if (rc.recommendAlternative) "★ Consiglio: Statale (senza pedaggi)" else "★ Consiglio: Autostrada (più veloce)"
-                textSize = 17f
+                text = (if (rc.recommendAlternative) "★ Consiglio: Statale Gratis" else "★ Consiglio: Autostrada") +
+                    if (deltaTxt.isNotBlank()) "\n$deltaTxt" else ""
+                textSize = 15.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
                 setPadding(0, dp(4), 0, dp(10))
@@ -438,7 +500,6 @@ class MainActivity : AppCompatActivity() {
             contentContainer.addView(resCard)
         }
 
-        // Recenti / Rapide
         contentContainer.addView(makeSectionTitle("DESTINAZIONI RECENTI / RAPIDE"))
         CopilotaPrefs.getRecents(this).forEach { dest ->
             val card = makeCard("#141C2E", "#26334D")
@@ -482,7 +543,6 @@ class MainActivity : AppCompatActivity() {
             "#A78BFA"))
         contentContainer.addView(metricsRow)
 
-        // Box anteprima webcam selezionata
         val previewBox = makeCard("#0F172A", "#8B5CF6").apply { visibility = View.GONE }
         val previewTitle = TextView(this).apply {
             textSize = 14f
@@ -499,7 +559,7 @@ class MainActivity : AppCompatActivity() {
         previewBox.addView(previewImg)
         contentContainer.addView(previewBox)
 
-        contentContainer.addView(makeSectionTitle("WEBCAM LUNGO LA TUA DIREZIONE (TOCCA PER LIVE)"))
+        contentContainer.addView(makeSectionTitle("WEBCAM DAVANTI A TE · AGG. ${CopilotaCarUtils.formatTime(d.updatedAtMs)}"))
         camsList.forEach { cam ->
             val card = makeCard("#141C2E", "#26334D")
             card.addView(TextView(this).apply {
@@ -509,7 +569,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
             })
             card.addView(TextView(this).apply {
-                text = "${cam.zoneTitle} · Tocca per snapshot live"
+                text = "${cam.aheadTag} · ${cam.zoneTitle}"
                 textSize = 12f
                 setTextColor(Color.parseColor("#94A3B8"))
             })
@@ -520,7 +580,7 @@ class MainActivity : AppCompatActivity() {
                     val bmp = CopilotaApi.downloadBitmap(cam.url, 800, 450, cam.noRef)
                     if (bmp != null) {
                         previewImg.setImageBitmap(bmp)
-                        previewTitle.text = "● LIVE: ${cam.name}"
+                        previewTitle.text = "● LIVE: ${cam.name} · ${cam.aheadTag}"
                     } else {
                         previewTitle.text = "Snapshot non disponibile al momento"
                     }
@@ -539,7 +599,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#38BDF8"))
         })
         card.addView(TextView(this).apply {
-            text = "Legge ad alta voce il miglior prezzo carburante nel raggio di 30 km (vs autostrada), il percorso A → B attivo e le condizioni vento/asfalto."
+            text = "Legge ad alta voce il miglior prezzo carburante lungo il tragitto (vs autostrada), il confronto Autostrada vs Statale Gratis e le condizioni vento/asfalto."
             textSize = 13.5f
             setTextColor(Color.parseColor("#CBD5E1"))
             setPadding(0, dp(6), 0, dp(14))
@@ -559,7 +619,6 @@ class MainActivity : AppCompatActivity() {
         card.addView(btnRow)
         contentContainer.addView(card)
 
-        // Info Android Auto
         val aaCard = makeCard("#141C2E", "#26334D")
         aaCard.addView(TextView(this).apply {
             text = "Stesso APK per Smartphone & Android Auto"
@@ -568,7 +627,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
         })
         aaCard.addView(TextView(this).apply {
-            text = "Tutto ciò che imposti qui (carburante predefinito e Punto B) è sincronizzato istantaneamente anche sullo schermo della tua auto quando colleghi Android Auto."
+            text = "Tutto ciò che imposti qui (carburante, Punto B e lettura automatica Google Maps) è sincronizzato anche sullo schermo Android Auto."
             textSize = 13f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, dp(4), 0, 0)
@@ -580,13 +639,19 @@ class MainActivity : AppCompatActivity() {
         val sb = StringBuilder("Briefing Disint Copilota. ")
         fuelData?.bestZone?.let { bz ->
             val p = bz.priceFor(selectedFuel)
-            sb.append("Carburanti 30 chilometri: miglior $selectedFuel da ${bz.brand} a ${bz.city}, ${String.format(Locale.ITALY, "%.2f", p)} euro al litro. ")
+            sb.append("Carburanti sul tragitto: miglior $selectedFuel da ${bz.brand} a ${bz.city}, ${String.format(Locale.ITALY, "%.2f", p)} euro al litro. ")
             val save = fuelData?.savings50L
             if (save != null && save > 1) sb.append("Risparmi circa $save euro sul pieno rispetto all'autostrada. ")
         }
         routeData?.let { r ->
-            val opt = if (r.recommendAlternative) r.alternative else r.highway
-            sb.append("Verso ${r.dest.name}, consigliata ${opt?.label ?: "la via principale"}, circa ${opt?.minutes ?: 0} minuti. ")
+            val h = r.highway
+            val a = r.alternative
+            if (h != null && a != null) {
+                sb.append("Verso ${r.dest.name}: autostrada ${h.minutes} minuti, statale gratuita ${a.minutes} minuti. ")
+            } else {
+                val opt = h ?: a
+                sb.append("Verso ${r.dest.name}, circa ${opt?.minutes ?: 0} minuti. ")
+            }
         }
         radarData?.let { rad ->
             val cond = when {
@@ -621,7 +686,9 @@ class MainActivity : AppCompatActivity() {
         val gps = CopilotaCarUtils.readGps(this)
         Toast.makeText(this, "Calcolo Autostrada vs Statale per ${dest.name}…", Toast.LENGTH_SHORT).show()
         scope.launch {
-            routeData = CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, dest)
+            val rRes = CopilotaApi.fetchRouteComparison(gps.lat, gps.lng, dest, fromMaps = false)
+            routeData = rRes
+            fuelData = CopilotaApi.fetchFuel30Comparison(gps, selectedFuel, 25, dest, rRes.bestPolyline)
             renderCurrentTab()
         }
     }
