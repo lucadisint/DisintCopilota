@@ -202,6 +202,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadAllData() {
+        MapsNavSync.rescanNow(this)
         isLoading = true
         val gps = CopilotaCarUtils.readGps(this)
         subtitleHeader.text = if (hasGpsPermission()) {
@@ -283,15 +284,33 @@ class MainActivity : AppCompatActivity() {
             })
             contentContainer.addView(mapsCard)
         } else {
-            MapsNavSync.getActive(this)?.let { nav ->
+            val activeNav = MapsNavSync.getActive(this)
+            if (activeNav != null) {
                 val activeCard = makeCard("#0A2622", "#34D399")
                 activeCard.addView(TextView(this).apply {
-                    text = "📍 Google Maps attivo: ${nav.destination.ifBlank { "In navigazione" }} · ${nav.rawSummary} (Agg. ${nav.updatedHHmm()})"
+                    text = "📍 Google Maps attivo: ${activeNav.destination.ifBlank { "In navigazione" }} · ${activeNav.rawSummary} (Agg. ${activeNav.updatedHHmm()})"
                     textSize = 12.5f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(Color.parseColor("#A7F3D0"))
                 })
                 contentContainer.addView(activeCard)
+            } else {
+                val dbg = MapsNavSync.getDebugLog(this)
+                val status = if (MapsNavSync.isListenerConnected()) "Servizio connesso" else "Servizio in riconnessione"
+                val dbgCard = makeCard("#111A2C", "#334155")
+                dbgCard.addView(TextView(this).apply {
+                    text = "🔎 Diagnostica Maps/AA · $status"
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor("#93C5FD"))
+                })
+                dbgCard.addView(TextView(this).apply {
+                    text = dbg.ifBlank { "Nessuna notifica Maps/Android Auto ricevuta finora. Avvia una navigazione su Maps/AA e tocca ↻ Aggiorna." }
+                    textSize = 11f
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    setPadding(0, dp(3), 0, 0)
+                })
+                contentContainer.addView(dbgCard)
             }
         }
 

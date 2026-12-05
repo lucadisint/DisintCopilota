@@ -9,6 +9,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import it.disint.copilota.data.CopilotaApi
 import it.disint.copilota.data.CopilotaPrefs
+import it.disint.copilota.data.MapsNavSync
 import kotlinx.coroutines.*
 import java.util.Locale
 
@@ -29,6 +30,7 @@ class HomeScreen(carContext: CarContext) : Screen(carContext) {
     }
 
     private fun refreshAll() {
+        MapsNavSync.rescanNow(carContext)
         val gps = CopilotaCarUtils.readGps(carContext)
         val fuel = CopilotaPrefs.getDefaultFuel(carContext)
 

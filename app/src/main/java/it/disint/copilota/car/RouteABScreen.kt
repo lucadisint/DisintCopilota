@@ -8,6 +8,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import it.disint.copilota.data.CopilotaApi
 import it.disint.copilota.data.CopilotaPrefs
+import it.disint.copilota.data.MapsNavSync
 import it.disint.copilota.data.RouteComparison
 import it.disint.copilota.data.SavedDestination
 import kotlinx.coroutines.*
@@ -33,6 +34,7 @@ class RouteABScreen(carContext: CarContext) : Screen(carContext) {
     }
 
     private fun syncAndCompute(forceRefresh: Boolean) {
+        MapsNavSync.rescanNow(carContext)
         val gps = CopilotaCarUtils.readGps(carContext)
         CopilotaSurfaceRenderer.gpsUpdatedHHmm = gps.updatedHHmm
         scope.launch {
