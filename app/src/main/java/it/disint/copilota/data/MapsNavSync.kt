@@ -7,6 +7,11 @@ import android.graphics.Color
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.RemoteViews
+import android.widget.TextView
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -34,6 +39,7 @@ object MapsNavSync {
     private const val PREFS = "disint_maps_nav_sync"
     private const val KEY_JSON = "active_maps_nav"
     const val MAPS_PACKAGE = "com.google.android.apps.maps"
+    const val AA_PACKAGE = "com.google.android.projection.gearhead"
 
     @Volatile
     private var cached: ActiveMapsNav? = null
@@ -107,8 +113,32 @@ object MapsNavSync {
         }
     }
 
-    internal fun parseFromNotification(sbn: StatusBarNotification): ActiveMapsNav? {
-        if (sbn.packageName != MAPS_PACKAGE) return null
+    @Suppress("DEPRECATION")
+    private fun extractRemoteViewsTexts(ctx: Context, rv: RemoteViews?): List<String> {
+        if (rv == null) return emptyList()
+        val out = mutableListOf<String>()
+        try {
+            val parent = FrameLayout(ctx)
+            val view = rv.apply(ctx, parent)
+            fun walk(v: View) {
+                if (v is TextView) {
+                    val t = v.text?.toString()?.trim().orEmpty()
+                    if (t.isNotBlank()) out.add(t)
+                } else if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) {
+                        walk(v.getChildAt(i))
+                    }
+                }
+            }
+            walk(view)
+        } catch (_: Exception) {}
+        return out
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun parseFromNotification(ctx: Context, sbn: StatusBarNotification): ActiveMapsNav? {
+        val pkg = sbn.packageName
+        if (pkg != MAPS_PACKAGE && pkg != AA_PACKAGE) return null
         val n = sbn.notification ?: return null
         val extras = n.extras ?: return null
 
@@ -117,12 +147,25 @@ object MapsNavSync {
             n.category == Notification.CATEGORY_NAVIGATION
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val titleBig = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val sub = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
         val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val info = extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim().orEmpty()
+        val summary = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
+        val ticker = n.tickerText?.toString()?.trim().orEmpty()
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+            .orEmpty()
 
-        val allPieces = listOf(sub, text, title, big, info).filter { it.isNotBlank() }
+        val rvTexts = buildList {
+            addAll(extractRemoteViewsTexts(ctx, n.bigContentView))
+            addAll(extractRemoteViewsTexts(ctx, n.contentView))
+        }.distinct()
+
+        val allPieces = (listOf(sub, text, title, titleBig, big, summary, info, ticker) + textLines + rvTexts)
+            .filter { it.isNotBlank() }
+            .distinct()
         val combined = allPieces.joinToString(" · ")
         if (combined.isBlank()) return null
 
@@ -130,11 +173,11 @@ object MapsNavSync {
         val distanceText = extractDistance(combined)
         val arrivalTime = extractArrivalTime(combined)
 
-        // Deve sembrare una notifica di navigazione attiva (almeno ETA o distanza o categoria navigazione)
         if (!isOngoing && etaMinutes == null && distanceText.isBlank()) return null
         if (etaMinutes == null && distanceText.isBlank() && arrivalTime.isBlank()) return null
 
-        val destination = extractDestination(sub, text, title, big)
+        val prev = cached?.takeIf { it.isFresh() }
+        val destination = extractDestination(allPieces).ifBlank { prev?.destination.orEmpty() }
         val trafficLevel = detectTrafficLevel(n.color, combined)
 
         return ActiveMapsNav(
@@ -195,9 +238,9 @@ object MapsNavSync {
         return m?.value ?: ""
     }
 
-    private fun extractDestination(sub: String, text: String, title: String, big: String): String {
+    private fun extractDestination(pieces: List<String>): String {
         val candidates = mutableListOf<String>()
-        listOf(sub, text, big, title).forEach { raw ->
+        pieces.forEach { raw ->
             if (raw.isBlank()) return@forEach
             raw.split("·", "•", "|", "\n", " - ").forEach { part ->
                 val p = part.trim()
@@ -205,7 +248,7 @@ object MapsNavSync {
             }
         }
         val noiseRegex = Regex(
-            """^(?:\d+\s*(?:min|m|h|ora|ore|km|metri).*|arrivo.*|eta.*|esci.*|svolta.*|gira.*|mantieni.*|continua.*|prosegui.*|rotonda.*|uscita.*|in\s+\d+.*|tra\s+\d+.*|\d{1,2}:\d{2}|navigazione.*|indicazioni.*|google\s+maps|traffico.*)$""",
+            """^(?:\d+\s*(?:min|m|h|ora|ore|km|metri).*|arrivo.*|eta.*|esci.*|svolta.*|gira.*|mantieni.*|continua.*|prosegui.*|rotonda.*|uscita.*|in\s+\d+.*|tra\s+\d+.*|\d{1,2}:\d{2}|navigazione.*|indicazioni.*|google\s+maps|android\s+auto|traffico.*|chiudi.*|esci\s+dalla.*)$""",
             RegexOption.IGNORE_CASE
         )
         for (c in candidates) {
@@ -238,7 +281,6 @@ object MapsNavSync {
         ) {
             return TrafficLevel.GREEN
         }
-        // Controlla tinta della notifica Google Maps (verde/giallo/rosso)
         if (colorInt != 0) {
             val r = Color.red(colorInt)
             val g = Color.green(colorInt)
@@ -257,8 +299,8 @@ class MapsNavListenerService : NotificationListenerService() {
         try {
             val active = activeNotifications ?: return
             for (sbn in active) {
-                if (sbn.packageName == MapsNavSync.MAPS_PACKAGE) {
-                    MapsNavSync.parseFromNotification(sbn)?.let {
+                if (sbn.packageName == MapsNavSync.MAPS_PACKAGE || sbn.packageName == MapsNavSync.AA_PACKAGE) {
+                    MapsNavSync.parseFromNotification(applicationContext, sbn)?.let {
                         MapsNavSync.save(applicationContext, it)
                         return
                     }
@@ -268,8 +310,9 @@ class MapsNavListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (sbn == null || sbn.packageName != MapsNavSync.MAPS_PACKAGE) return
-        val parsed = MapsNavSync.parseFromNotification(sbn)
+        if (sbn == null) return
+        if (sbn.packageName != MapsNavSync.MAPS_PACKAGE && sbn.packageName != MapsNavSync.AA_PACKAGE) return
+        val parsed = MapsNavSync.parseFromNotification(applicationContext, sbn)
         if (parsed != null) {
             MapsNavSync.save(applicationContext, parsed)
         }
@@ -277,16 +320,17 @@ class MapsNavListenerService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn == null || sbn.packageName != MapsNavSync.MAPS_PACKAGE) return
-        // Controlla se esiste ancora un'altra notifica di navigazione Maps attiva
         try {
             val stillNav = activeNotifications?.any {
-                it.packageName == MapsNavSync.MAPS_PACKAGE && MapsNavSync.parseFromNotification(it) != null
+                (it.packageName == MapsNavSync.MAPS_PACKAGE || it.packageName == MapsNavSync.AA_PACKAGE) &&
+                    MapsNavSync.parseFromNotification(applicationContext, it) != null
             } ?: false
             if (!stillNav) {
-                MapsNavSync.save(applicationContext, null)
+                val cur = MapsNavSync.getActive(applicationContext)
+                if (cur != null && (System.currentTimeMillis() - cur.updatedAtMs) > 90_000L) {
+                    MapsNavSync.save(applicationContext, null)
+                }
             }
-        } catch (_: Exception) {
-            MapsNavSync.save(applicationContext, null)
-        }
+        } catch (_: Exception) {}
     }
 }

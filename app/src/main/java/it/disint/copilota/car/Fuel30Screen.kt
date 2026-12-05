@@ -15,12 +15,16 @@ import java.util.Locale
 class Fuel30Screen(carContext: CarContext) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var selectedFuel: String = CopilotaPrefs.getDefaultFuel(carContext)
+    private var sortByDistance: Boolean = false // false = Più economici, true = Più vicini in ordine sul tragitto!
     private var data: Fuel30Comparison? = CopilotaSurfaceRenderer.fuelData
     private var loading: Boolean = data == null
 
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onDestroy(owner: LifecycleOwner) { scope.cancel() }
+            override fun onDestroy(owner: LifecycleOwner) {
+                CopilotaSurfaceRenderer.fuelSortByDistance = false
+                scope.cancel()
+            }
         })
         loadData()
     }
@@ -33,9 +37,17 @@ class Fuel30Screen(carContext: CarContext) : Screen(carContext) {
         loadData()
     }
 
+    private fun toggleSort() {
+        sortByDistance = !sortByDistance
+        CopilotaSurfaceRenderer.fuelSortByDistance = sortByDistance
+        CopilotaSurfaceRenderer.render()
+        invalidate()
+    }
+
     private fun loadData() {
         loading = true
         CopilotaSurfaceRenderer.mode = SurfaceMode.FUEL30
+        CopilotaSurfaceRenderer.fuelSortByDistance = sortByDistance
         invalidate()
         val gps = CopilotaCarUtils.readGps(carContext)
         CopilotaSurfaceRenderer.directionLabel = gps.directionLabel
@@ -59,6 +71,7 @@ class Fuel30Screen(carContext: CarContext) : Screen(carContext) {
             data = res
             loading = false
             CopilotaSurfaceRenderer.fuelData = res
+            CopilotaSurfaceRenderer.fuelSortByDistance = sortByDistance
             CopilotaSurfaceRenderer.mode = SurfaceMode.FUEL30
             CopilotaSurfaceRenderer.render()
             invalidate()
@@ -76,15 +89,38 @@ class Fuel30Screen(carContext: CarContext) : Screen(carContext) {
                     .addText("Filtro $selectedFuel comodi avanti lungo la tua direzione")
                     .build()
             )
-        } else if (d == null || d.bestZone == null) {
+        } else if (d == null || (d.bestZone == null && d.allAheadByDistance.isEmpty())) {
             listBuilder.addItem(
                 Row.Builder()
                     .setTitle("Nessun impianto comodo trovato")
                     .addText("Riprova o cambia tipo carburante")
                     .build()
             )
+        } else if (sortByDistance) {
+            // Modalità PIÙ VICINI LUNGO IL TRAGITTO: in ordine crescente di km (inclusa autostrada sul percorso!)
+            val upcoming = d.allAheadByDistance.ifEmpty { d.allZoneSorted.sortedBy { it.distKm } }
+            upcoming.take(6).forEachIndexed { idx, st ->
+                val price = st.priceFor(selectedFuel)
+                val priceStr = price?.let { String.format(Locale.ITALY, "%.3f €/L", it) } ?: "N/D"
+                val distStr = String.format(Locale.ITALY, "%.1f km", st.distKm)
+                val badge = when {
+                    st.isHighway -> "Autostrada"
+                    st.routeTag.isNotBlank() -> st.routeTag
+                    else -> "Avanti"
+                }
+                val prefix = if (idx == 0) "▶ PROSSIMO · " else ""
+                listBuilder.addItem(
+                    Row.Builder()
+                        .setTitle("$prefix$distStr · ${st.brand} ($priceStr)")
+                        .addText("$badge · ${st.city.ifBlank { st.name }} · Tocca per navigare")
+                        .setOnClickListener {
+                            CopilotaCarUtils.navigateTo(carContext, st.lat, st.lng, "${st.brand} ${st.city}")
+                        }
+                        .build()
+                )
+            }
         } else {
-            // Mostra i 5 più economici COMODI sul tragitto (max 6 righe Android Auto)
+            // Modalità PIÙ ECONOMICI COMODI (max 5 in zona + 1 confronto autostrada)
             d.allZoneSorted.take(5).forEachIndexed { idx, st ->
                 val price = st.priceFor(selectedFuel)
                 val priceStr = price?.let { String.format(Locale.ITALY, "%.3f €/L", it) } ?: "N/D"
@@ -114,18 +150,26 @@ class Fuel30Screen(carContext: CarContext) : Screen(carContext) {
             }
         }
 
-        val upd = d?.let { " · Agg. ${CopilotaCarUtils.formatTime(it.updatedAtMs)}" } ?: ""
+        val modeTxt = if (sortByDistance) "Vicini" else "Economici"
+        val upd = d?.let { " · ${CopilotaCarUtils.formatTime(it.updatedAtMs)}" } ?: ""
         val listTemplate = ListTemplate.Builder()
-            .setTitle("$selectedFuel$upd")
+            .setTitle("$selectedFuel · $modeTxt$upd")
             .setHeaderAction(Action.BACK)
             .setSingleList(listBuilder.build())
             .build()
 
+        // ActionStrip: 1 azione testo (Tipo carburante) + 1 azione solo-icona (km / €)
         val actionStrip = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
                     .setTitle("Tipo: $selectedFuel")
                     .setOnClickListener { cycleFuel() }
+                    .build()
+            )
+            .addAction(
+                Action.Builder()
+                    .setIcon(CopilotaCarUtils.actionSortBadge(if (sortByDistance) "€" else "km"))
+                    .setOnClickListener { toggleSort() }
                     .build()
             )
             .build()

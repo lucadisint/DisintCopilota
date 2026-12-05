@@ -327,4 +327,26 @@ object CopilotaCarUtils {
         c.drawText(symbol, size / 2f, y, p)
         return CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
     }
+
+    /** Icona compatta per ActionStrip (solo-icona) per cambiare ordine Economici (€) <-> Vicini (km). */
+    fun actionSortBadge(label: String): CarIcon {
+        val sz = 64
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawRoundRect(RectF(6f, 10f, 58f, 54f), 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+        })
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            textSize = if (label.length <= 1) 30f else 22f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val fm = p.fontMetrics
+        val y = sz / 2f - (fm.ascent + fm.descent) / 2f
+        c.drawText(label, sz / 2f, y, p)
+        return CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
+    }
 }

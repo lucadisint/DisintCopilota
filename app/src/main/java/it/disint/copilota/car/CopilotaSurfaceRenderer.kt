@@ -20,6 +20,7 @@ object CopilotaSurfaceRenderer : SurfaceCallback {
 
     var mode: SurfaceMode = SurfaceMode.FUEL30
     var fuelData: Fuel30Comparison? = null
+    var fuelSortByDistance: Boolean = false
     var routeData: RouteComparison? = null
     var radarData: DrivingConditions? = null
     var directionLabel: String = "GPS LIVE"
@@ -298,27 +299,51 @@ object CopilotaSurfaceRenderer : SurfaceCallback {
         val cardH = (b - cardT).coerceAtLeast(72f)
         val halfW = (w - gap) / 2f
 
-        val tagStr = data.bestZone.routeTag.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
-        drawInfoCard(
-            c, RectF(l, cardT, l + halfW, cardT + cardH), s,
-            "MIGLIORE COMODO",
-            "${data.bestZone.brand} · ${data.bestZone.city}",
-            String.format(Locale.ITALY, "%s%.1f km", tagStr, data.bestZone.distKm),
-            data.bestZone.priceFor(data.fuel)?.let { String.format(Locale.ITALY, "%.3f €", it) } ?: "N/D",
-            Color.parseColor("#34D399"),
-            Color.argb(55, 16, 185, 129)
-        )
+        val nextSt = data.allAheadByDistance.firstOrNull()
+        if (fuelSortByDistance && nextSt != null) {
+            val nextTag = if (nextSt.isHighway) "Autostrada" else nextSt.routeTag.ifBlank { "Avanti" }
+            drawInfoCard(
+                c, RectF(l, cardT, l + halfW, cardT + cardH), s,
+                "PROSSIMO SUL TRAGITTO",
+                "${nextSt.brand} · ${nextSt.city.ifBlank { nextSt.name }}",
+                String.format(Locale.ITALY, "%s · %.3f €/L", nextTag, nextSt.priceFor(data.fuel) ?: 0.0),
+                String.format(Locale.ITALY, "%.1f km", nextSt.distKm),
+                Color.parseColor("#38BDF8"),
+                Color.argb(65, 14, 116, 144)
+            )
+            val tagStr = data.bestZone.routeTag.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
+            drawInfoCard(
+                c, RectF(l + halfW + gap, cardT, r, cardT + cardH), s,
+                "PIÙ ECONOMICO",
+                "${data.bestZone.brand} · ${data.bestZone.city}",
+                String.format(Locale.ITALY, "%s%.1f km", tagStr, data.bestZone.distKm),
+                data.bestZone.priceFor(data.fuel)?.let { String.format(Locale.ITALY, "%.3f €", it) } ?: "N/D",
+                Color.parseColor("#34D399"),
+                Color.argb(55, 16, 185, 129)
+            )
+        } else {
+            val tagStr = data.bestZone.routeTag.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
+            drawInfoCard(
+                c, RectF(l, cardT, l + halfW, cardT + cardH), s,
+                "MIGLIORE COMODO",
+                "${data.bestZone.brand} · ${data.bestZone.city}",
+                String.format(Locale.ITALY, "%s%.1f km", tagStr, data.bestZone.distKm),
+                data.bestZone.priceFor(data.fuel)?.let { String.format(Locale.ITALY, "%.3f €", it) } ?: "N/D",
+                Color.parseColor("#34D399"),
+                Color.argb(55, 16, 185, 129)
+            )
 
-        val hwy = data.bestHighway
-        drawInfoCard(
-            c, RectF(l + halfW + gap, cardT, r, cardT + cardH), s,
-            "AUTOSTRADA AVANTI",
-            hwy?.let { "${it.brand} · ${it.name}" } ?: "Nessuna avanti",
-            hwy?.let { String.format(Locale.ITALY, "%.1f km avanti", it.distKm) } ?: "Solo rete locale",
-            hwy?.priceFor(data.fuel)?.let { String.format(Locale.ITALY, "%.3f €", it) } ?: "—",
-            Color.parseColor("#F87171"),
-            Color.argb(195, 30, 41, 59)
-        )
+            val hwy = data.bestHighway
+            drawInfoCard(
+                c, RectF(l + halfW + gap, cardT, r, cardT + cardH), s,
+                "AUTOSTRADA AVANTI",
+                hwy?.let { "${it.brand} · ${it.name}" } ?: "Nessuna avanti",
+                hwy?.let { String.format(Locale.ITALY, "%.1f km avanti", it.distKm) } ?: "Solo rete locale",
+                hwy?.priceFor(data.fuel)?.let { String.format(Locale.ITALY, "%.3f €", it) } ?: "—",
+                Color.parseColor("#F87171"),
+                Color.argb(195, 30, 41, 59)
+            )
+        }
     }
 
     private fun drawInfoCard(

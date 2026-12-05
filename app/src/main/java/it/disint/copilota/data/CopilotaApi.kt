@@ -53,6 +53,7 @@ data class Fuel30Comparison(
     val bestZone: FuelStation?,
     val bestHighway: FuelStation?,
     val allZoneSorted: List<FuelStation>,
+    val allAheadByDistance: List<FuelStation> = emptyList(),
     val scopeLabel: String = "IN ZONA",
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
@@ -231,7 +232,7 @@ object CopilotaApi {
             else -> 15
         }
         val raw = httpGet("${BASE_CARB}api.php?action=search&lat=${gps.lat}&lng=${gps.lng}&radius=$queryRadius", 11000)
-            ?: return@withContext Fuel30Comparison(fuel, queryRadius, 0, 0, null, null, emptyList(), "OFFLINE")
+            ?: return@withContext Fuel30Comparison(fuel, queryRadius, 0, 0, null, null, emptyList(), emptyList(), "OFFLINE")
 
         val stations = mutableListOf<FuelStation>()
         try {
@@ -284,6 +285,7 @@ object CopilotaApi {
 
         val hwy = filtered.filter { it.isHighway }.sortedBy { it.priceFor(fuel) }
         val zone = filtered.filterNot { it.isHighway }.sortedBy { it.priceFor(fuel) }
+        val byDist = filtered.sortedBy { it.distKm }
 
         Fuel30Comparison(
             fuel = fuel,
@@ -293,6 +295,7 @@ object CopilotaApi {
             bestZone = zone.firstOrNull(),
             bestHighway = hwy.firstOrNull(),
             allZoneSorted = zone.take(10),
+            allAheadByDistance = byDist.take(10),
             scopeLabel = scopeLabel,
             updatedAtMs = System.currentTimeMillis()
         )

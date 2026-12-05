@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private var radarData: DrivingConditions? = null
     private var camsList: List<CamItem> = emptyList()
     private var selectedFuel: String = "Benzina"
+    private var sortFuelByDist: Boolean = false
     private var isLoading: Boolean = false
     private var lastSyncMs: Long = 0L
 
@@ -367,11 +368,44 @@ class MainActivity : AppCompatActivity() {
         }
         contentContainer.addView(banner)
 
-        contentContainer.addView(makeSectionTitle("TOP DISTRIBUTORI COMODI (TOCCA PER NAVIGARE)"))
-        if (d.allZoneSorted.isEmpty()) {
+        val sortRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        listOf(false to "€ Più economici", true to "📍 Più vicini sul tragitto").forEach { (byDist, label) ->
+            val active = sortFuelByDist == byDist
+            sortRow.addView(TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if (active) Color.parseColor("#082F49") else Color.parseColor("#CBD5E1"))
+                background = if (active) pillBg("#38BDF8", "#38BDF8", 16) else pillBg("#141C2E", "#26334D", 16)
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    sortFuelByDist = byDist
+                    renderCurrentTab()
+                }
+            })
+        }
+        contentContainer.addView(sortRow)
+
+        val shownList = if (sortFuelByDist) {
+            d.allAheadByDistance.ifEmpty { d.allZoneSorted.sortedBy { it.distKm } }
+        } else {
+            d.allZoneSorted
+        }
+        val secLabel = if (sortFuelByDist) "PROSSIMI DISTRIBUTORI SUL TRAGITTO (IN ORDINE DI KM)" else "TOP DISTRIBUTORI COMODI PER PREZZO (TOCCA PER NAVIGARE)"
+        contentContainer.addView(makeSectionTitle(secLabel))
+        if (shownList.isEmpty()) {
             contentContainer.addView(makeLoadingCard("Nessun distributore comodo trovato per $selectedFuel."))
         } else {
-            d.allZoneSorted.take(8).forEachIndexed { idx, st ->
+            shownList.take(8).forEachIndexed { idx, st ->
                 val price = st.priceFor(selectedFuel)?.let { String.format(Locale.ITALY, "%.3f €/L", it) } ?: "N/D"
                 val card = makeCard(if (idx == 0) "#0D2B24" else "#141C2E", if (idx == 0) "#34D399" else "#26334D")
                 val row = LinearLayout(this).apply {
@@ -382,22 +416,28 @@ class MainActivity : AppCompatActivity() {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
+                val prefix = if (idx == 0) (if (sortFuelByDist) "▶ " else "★ ") else ""
                 leftCol.addView(TextView(this).apply {
-                    text = (if (idx == 0) "★ " else "") + "${st.brand} · ${st.city}"
+                    text = "$prefix${st.brand} · ${st.city.ifBlank { st.name }}"
                     textSize = 15f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(Color.WHITE)
                 })
-                val routeTag = st.routeTag.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
+                val routeTag = when {
+                    st.isHighway -> "Autostrada · "
+                    st.routeTag.isNotBlank() -> "${st.routeTag} · "
+                    else -> ""
+                }
                 leftCol.addView(TextView(this).apply {
-                    text = "${routeTag}${st.address.take(30)} · ${String.format(Locale.ITALY, "%.1f km", st.distKm)}"
+                    text = "${routeTag}${st.address.take(28)} · ${String.format(Locale.ITALY, "%.1f km", st.distKm)}"
                     textSize = 12.5f
                     setTextColor(Color.parseColor("#94A3B8"))
                 })
                 row.addView(leftCol)
                 row.addView(TextView(this).apply {
-                    text = price
-                    textSize = 18f
+                    text = if (sortFuelByDist) String.format(Locale.ITALY, "%.1f km\n%s", st.distKm, price) else price
+                    gravity = Gravity.END
+                    textSize = if (sortFuelByDist) 14f else 18f
                     typeface = Typeface.MONOSPACE
                     setTextColor(if (idx == 0) Color.parseColor("#34D399") else Color.parseColor("#E2E8F0"))
                 })
