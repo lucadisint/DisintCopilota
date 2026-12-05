@@ -7,6 +7,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Parcelable
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
@@ -20,8 +22,11 @@ import android.widget.TextView
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArraySet
+import kotlin.math.abs
 
 enum class TrafficLevel { GREEN, YELLOW, RED, UNKNOWN }
 
@@ -48,6 +53,9 @@ object MapsNavSync {
     const val MAPS_PACKAGE = "com.google.android.apps.maps"
     const val AA_PACKAGE = "com.google.android.projection.gearhead"
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val listeners = CopyOnWriteArraySet<() -> Unit>()
+
     @Volatile
     private var cached: ActiveMapsNav? = null
 
@@ -56,6 +64,17 @@ object MapsNavSync {
 
     @Volatile
     private var lastRebindRequestMs: Long = 0L
+
+    fun addListener(cb: () -> Unit) { listeners.add(cb) }
+    fun removeListener(cb: () -> Unit) { listeners.remove(cb) }
+
+    private fun notifyListeners() {
+        mainHandler.post {
+            listeners.forEach { cb ->
+                try { cb() } catch (_: Exception) {}
+            }
+        }
+    }
 
     fun isListenerEnabled(ctx: Context): Boolean {
         val enabled = try {
@@ -68,10 +87,6 @@ object MapsNavSync {
 
     fun isListenerConnected(): Boolean = serviceRef?.get() != null
 
-    /**
-     * Forza una scansione immediata di tutte le notifiche attive.
-     * Se Samsung/One UI ha scollegato il servizio in background, richiede subito il rebind!
-     */
     fun rescanNow(ctx: Context? = null) {
         val svc = serviceRef?.get()
         if (svc != null) {
@@ -82,7 +97,7 @@ object MapsNavSync {
         }
         if (ctx != null && isListenerEnabled(ctx)) {
             val now = System.currentTimeMillis()
-            if (now - lastRebindRequestMs > 15_000L) {
+            if (now - lastRebindRequestMs > 12_000L) {
                 lastRebindRequestMs = now
                 try {
                     NotificationListenerService.requestRebind(
@@ -112,10 +127,12 @@ object MapsNavSync {
     }
 
     fun save(ctx: Context, nav: ActiveMapsNav?) {
+        val prev = cached
         cached = nav
         val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (nav == null) {
             sp.edit().remove(KEY_JSON).apply()
+            if (prev != null) notifyListeners()
             return
         }
         val j = JSONObject().apply {
@@ -128,6 +145,7 @@ object MapsNavSync {
             put("updatedAtMs", nav.updatedAtMs)
         }
         sp.edit().putString(KEY_JSON, j.toString()).apply()
+        notifyListeners()
     }
 
     fun getActive(ctx: Context): ActiveMapsNav? {
@@ -162,6 +180,23 @@ object MapsNavSync {
         }
     }
 
+    private val TECH_KEYS = setOf(
+        "android.template", "android.appInfo", "android.substName",
+        "android.reduced.images", "android.showChronometer",
+        "android.chronometerCountDown", "android.showWhen",
+        "android.remoteInputHistory", "android.people.list"
+    )
+
+    private val PACKAGE_LIKE_REGEX = Regex("""^(?:com|org|net|it|io|android|androidx)\.[a-zA-Z0-9_$.]+$""")
+
+    private fun isTechnicalString(s: String): Boolean {
+        val t = s.trim()
+        if (t.isBlank()) return true
+        if (PACKAGE_LIKE_REGEX.matches(t)) return true
+        if (t.contains("com.google.") || t.contains("android.app.") || t.contains("androidx.")) return true
+        return false
+    }
+
     @Suppress("DEPRECATION")
     private fun extractRemoteViewsTexts(ctx: Context, pkg: String, rv: RemoteViews?, errOut: MutableList<String>? = null): List<String> {
         if (rv == null) return emptyList()
@@ -186,10 +221,10 @@ object MapsNavSync {
                 fun walk(v: View) {
                     if (v is TextView) {
                         val t = v.text?.toString()?.trim().orEmpty()
-                        if (t.isNotBlank()) out.add(t)
+                        if (t.isNotBlank() && !isTechnicalString(t)) out.add(t)
                     }
                     val cd = v.contentDescription?.toString()?.trim().orEmpty()
-                    if (cd.isNotBlank() && cd.length <= 120) out.add(cd)
+                    if (cd.isNotBlank() && cd.length <= 120 && !isTechnicalString(cd)) out.add(cd)
                     if (v is ViewGroup) {
                         for (i in 0 until v.childCount) {
                             walk(v.getChildAt(i))
@@ -210,11 +245,12 @@ object MapsNavSync {
         if (bundle == null || depth > 3) return
         try {
             for (k in bundle.keySet()) {
+                if (k in TECH_KEYS) continue
                 val v = try { bundle.get(k) } catch (_: Exception) { null } ?: continue
                 when (v) {
                     is CharSequence -> {
                         val s = v.toString().trim()
-                        if (s.isNotBlank()) {
+                        if (s.isNotBlank() && !isTechnicalString(s)) {
                             out.add(s)
                             if (depth == 0) debugKeys.add("$k=$s")
                         }
@@ -224,7 +260,7 @@ object MapsNavSync {
                             when (elem) {
                                 is CharSequence -> {
                                     val s = elem.toString().trim()
-                                    if (s.isNotBlank()) {
+                                    if (s.isNotBlank() && !isTechnicalString(s)) {
                                         out.add(s)
                                         if (depth == 0) debugKeys.add("$k[]=$s")
                                     }
@@ -263,6 +299,13 @@ object MapsNavSync {
         val debugLine: String
     )
 
+    private fun isTripSummaryPiece(s: String): Boolean {
+        val hasEta = Regex("""\b\d+\s*(?:min|mins|minuti|h|hr|ora|ore)\b""", RegexOption.IGNORE_CASE).containsMatchIn(s)
+        val hasArrival = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""").containsMatchIn(s) ||
+            s.contains("arrivo", ignoreCase = true) || s.contains("eta", ignoreCase = true)
+        return hasEta || hasArrival
+    }
+
     @Suppress("DEPRECATION")
     internal fun parseWithDebug(ctx: Context, sbn: StatusBarNotification): ParseOutcome {
         val pkg = sbn.packageName
@@ -277,6 +320,7 @@ object MapsNavSync {
             (n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0 ||
             n.category == Notification.CATEGORY_NAVIGATION
 
+        val summaryPieces = mutableListOf<String>()
         val allRaw = mutableListOf<String>()
         val debugKv = mutableListOf<String>()
         val rvErrs = mutableListOf<String>()
@@ -284,36 +328,52 @@ object MapsNavSync {
         fun inspectNotification(notif: Notification, tagPrefix: String) {
             val extras = notif.extras
             if (extras != null) {
+                val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+                if (subText.isNotBlank() && !isTechnicalString(subText)) {
+                    summaryPieces.add(subText)
+                    allRaw.add(subText)
+                }
+                val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
+                if (summaryText.isNotBlank() && !isTechnicalString(summaryText)) {
+                    summaryPieces.add(summaryText)
+                    allRaw.add(summaryText)
+                }
+                val infoText = extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim().orEmpty()
+                if (infoText.isNotBlank() && !isTechnicalString(infoText)) {
+                    if (isTripSummaryPiece(infoText)) summaryPieces.add(infoText)
+                    allRaw.add(infoText)
+                }
+                val sctExtra = extras.getCharSequence("android.shortCriticalText")?.toString()?.trim().orEmpty()
+                if (sctExtra.isNotBlank() && !isTechnicalString(sctExtra)) {
+                    if (isTripSummaryPiece(sctExtra)) summaryPieces.add(sctExtra)
+                    allRaw.add(sctExtra)
+                }
                 listOf(
-                    Notification.EXTRA_SUB_TEXT,
                     Notification.EXTRA_TEXT,
                     Notification.EXTRA_TITLE,
                     Notification.EXTRA_TITLE_BIG,
-                    Notification.EXTRA_BIG_TEXT,
-                    Notification.EXTRA_SUMMARY_TEXT,
-                    Notification.EXTRA_INFO_TEXT,
-                    "android.shortCriticalText"
+                    Notification.EXTRA_BIG_TEXT
                 ).forEach { key ->
                     val v = extras.getCharSequence(key)?.toString()?.trim().orEmpty()
-                    if (v.isNotBlank()) allRaw.add(v)
+                    if (v.isNotBlank() && !isTechnicalString(v)) {
+                        if (isTripSummaryPiece(v)) summaryPieces.add(v)
+                        allRaw.add(v)
+                    }
                 }
                 collectBundleTexts(extras, 0, allRaw, debugKv)
             }
 
             val sct = readShortCriticalTextSafe(notif)
-            if (sct.isNotBlank()) {
+            if (sct.isNotBlank() && !isTechnicalString(sct)) {
+                if (isTripSummaryPiece(sct)) summaryPieces.add(sct)
                 allRaw.add(sct)
                 debugKv.add("${tagPrefix}sct=$sct")
             }
 
-            notif.tickerText?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let {
+            notif.tickerText?.toString()?.trim()?.takeIf { it.isNotBlank() && !isTechnicalString(it) }?.let {
+                if (isTripSummaryPiece(it)) summaryPieces.add(it)
                 allRaw.add(it)
                 debugKv.add("${tagPrefix}ticker=$it")
-            }
-
-            notif.actions?.forEach { act ->
-                val t = act.title?.toString()?.trim().orEmpty()
-                if (t.isNotBlank()) debugKv.add("${tagPrefix}act=$t")
             }
 
             val rvTexts = mutableListOf<String>()
@@ -330,7 +390,10 @@ object MapsNavSync {
                 } catch (_: Exception) {}
             }
             if (rvTexts.isNotEmpty()) {
-                allRaw.addAll(rvTexts)
+                rvTexts.forEach { t ->
+                    if (isTripSummaryPiece(t)) summaryPieces.add(t)
+                    allRaw.add(t)
+                }
                 debugKv.add("${tagPrefix}RV=${rvTexts.distinct().joinToString("|")}")
             }
         }
@@ -338,32 +401,36 @@ object MapsNavSync {
         inspectNotification(n, "")
         n.publicVersion?.let { inspectNotification(it, "pub:") }
 
-        val allPieces = allRaw.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanSummary = summaryPieces.map { it.trim() }.filter { it.isNotBlank() && !isTechnicalString(it) }.distinct()
+        val allPieces = allRaw.map { it.trim() }.filter { it.isNotBlank() && !isTechnicalString(it) }.distinct()
+        val summaryCombined = cleanSummary.joinToString(" · ")
         val combined = allPieces.joinToString(" · ")
         val ch = try { n.channelId ?: "-" } catch (_: Exception) { "-" }
         val errSuffix = if (rvErrs.isNotEmpty()) " err=${rvErrs.distinct().joinToString(",")}" else ""
-        val summaryDbg = debugKv.distinct().take(6).joinToString(" | ").ifBlank { combined }.take(180)
+        val summaryDbg = debugKv.distinct().take(6).joinToString(" | ").ifBlank { combined }.take(200)
         val debugLine = "$shortPkg(ch=$ch,ong=$isOngoing,cat=${n.category ?: "-"}$errSuffix): $summaryDbg"
 
         if (combined.isBlank()) return ParseOutcome(null, debugLine)
 
-        val etaMinutes = extractEtaMinutes(combined)
-        val distanceText = extractDistance(combined)
-        val arrivalTime = extractArrivalTime(combined)
-        val prev = cached?.takeIf { it.isFresh() }
-        val extractedDest = extractDestination(allPieces)
-        val explicitDestCue = hasExplicitDestinationCue(allPieces)
+        val arrivalTime = extractArrivalTime(summaryCombined).ifBlank { extractArrivalTime(combined) }
+        val etaFromArrival = computeEtaFromArrival(arrivalTime)
+        val rawEta = extractEtaMinutes(summaryCombined) ?: extractEtaMinutes(combined)
+        val etaMinutes = when {
+            rawEta != null && etaFromArrival != null && abs(rawEta - etaFromArrival) > 45 -> etaFromArrival
+            rawEta != null -> rawEta
+            else -> etaFromArrival
+        }
+
+        val distanceText = extractLargestDistance(cleanSummary).ifBlank { extractLargestDistance(allPieces) }
 
         val hasTimingOrDist = etaMinutes != null || distanceText.isNotBlank() || arrivalTime.isNotBlank()
-        if (!hasTimingOrDist && !(isOngoing && explicitDestCue && extractedDest.isNotBlank())) {
-            return ParseOutcome(null, debugLine)
-        }
-        if (!isOngoing && etaMinutes == null && distanceText.isBlank()) {
-            return ParseOutcome(null, debugLine)
-        }
+        if (!hasTimingOrDist) return ParseOutcome(null, debugLine)
+        if (!isOngoing && etaMinutes == null && arrivalTime.isBlank()) return ParseOutcome(null, debugLine)
 
+        val prev = cached?.takeIf { it.isFresh() }
+        val extractedDest = extractFinalDestination(cleanSummary, allPieces)
         val destination = extractedDest.ifBlank { prev?.destination.orEmpty() }
-        val trafficLevel = detectTrafficLevel(n.color, combined)
+        val trafficLevel = detectTrafficLevel(n.color, "$summaryCombined $combined")
 
         val nav = ActiveMapsNav(
             destination = destination,
@@ -372,18 +439,13 @@ object MapsNavSync {
             arrivalTime = arrivalTime,
             trafficLevel = trafficLevel,
             rawSummary = listOfNotNull(
-                etaMinutes?.let { formatMinutes(it) },
                 distanceText.takeIf { it.isNotBlank() },
+                etaMinutes?.let { formatMinutes(it) },
                 arrivalTime.takeIf { it.isNotBlank() }?.let { "Arr. $it" }
-            ).joinToString(" · ").ifBlank { if (destination.isNotBlank()) "Verso $destination" else "In navigazione" },
+            ).joinToString(" · ").ifBlank { "Navigazione attiva" },
             updatedAtMs = System.currentTimeMillis()
         )
         return ParseOutcome(nav, debugLine)
-    }
-
-    private fun hasExplicitDestinationCue(pieces: List<String>): Boolean {
-        val cue = Regex("""\b(?:verso|direzione|destinazione|navigazione\s+verso|driving\s+to|navigating\s+to|heading\s+to)\b""", RegexOption.IGNORE_CASE)
-        return pieces.any { cue.containsMatchIn(it) }
     }
 
     internal fun parseFromNotification(ctx: Context, sbn: StatusBarNotification, recordDebug: Boolean = true): ActiveMapsNav? {
@@ -405,32 +467,68 @@ object MapsNavSync {
         }
     }
 
+    private fun computeEtaFromArrival(hhmm: String): Int? {
+        val parts = hhmm.split(":")
+        if (parts.size != 2) return null
+        val ah = parts[0].toIntOrNull() ?: return null
+        val am = parts[1].toIntOrNull() ?: return null
+        if (ah !in 0..23 || am !in 0..59) return null
+        val cal = Calendar.getInstance()
+        val nowTotal = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val arrTotal = ah * 60 + am
+        var diff = arrTotal - nowTotal
+        if (diff < -10) diff += 1440
+        if (diff < 0) diff = 0
+        return if (diff in 0..720) diff else null
+    }
+
     private fun extractEtaMinutes(s: String): Int? {
-        val hm = Regex("""(\d{1,2})\s*(?:h|hr|or[ae])\s*(\d{1,2})\s*(?:min|mins|m\b)?""", RegexOption.IGNORE_CASE).find(s)
+        if (s.isBlank()) return null
+        val hm = Regex("""(\d{1,2})\s*(?:h|hr|or[ae])\s*(\d{1,2})\s*(?:min(?:ut[oi]|s)?)?\b""", RegexOption.IGNORE_CASE).find(s)
         if (hm != null) {
             val h = hm.groupValues[1].toIntOrNull() ?: 0
             val m = hm.groupValues[2].toIntOrNull() ?: 0
-            if (h in 1..24 && m in 0..59) return h * 60 + m
+            if (h in 1..18 && m in 0..59) return h * 60 + m
         }
         val onlyH = Regex("""(\d{1,2})\s*(?:h|hr|or[ae])\b""", RegexOption.IGNORE_CASE).find(s)
         if (onlyH != null && !s.contains(":${onlyH.groupValues[1]}")) {
             val h = onlyH.groupValues[1].toIntOrNull() ?: 0
-            if (h in 1..24) return h * 60
+            if (h in 1..18) return h * 60
         }
-        val onlyM = Regex("""(\d{1,3})\s*(?:min(?:ut[oi]|s)?|m\b|')""", RegexOption.IGNORE_CASE).find(s)
+        val onlyM = Regex("""(\d{1,3})\s*(?:min(?:ut[oi]|s)?)\b""", RegexOption.IGNORE_CASE).find(s)
         if (onlyM != null) {
             val m = onlyM.groupValues[1].toIntOrNull()
-            if (m != null && m in 0..999) return m
+            if (m != null && m in 0..600) return m
         }
         return null
     }
 
-    private fun extractDistance(s: String): String {
-        val km = Regex("""(\d+(?:[.,]\d+)?)\s*km\b""", RegexOption.IGNORE_CASE).find(s)
-        if (km != null) return "${km.groupValues[1]} km"
-        val mt = Regex("""(\d{2,4})\s*m\b""", RegexOption.IGNORE_CASE).find(s)
-        if (mt != null) return "${mt.groupValues[1]} m"
-        return ""
+    private fun extractLargestDistance(pieces: List<String>): String {
+        var bestMeters = -1.0
+        var bestFormatted = ""
+        val kmRegex = Regex("""(\d+(?:[.,]\d+)?)\s*km\b""", RegexOption.IGNORE_CASE)
+        val mRegex = Regex("""(\d{2,4})\s*m\b""", RegexOption.IGNORE_CASE)
+
+        for (p in pieces) {
+            for (m in kmRegex.findAll(p)) {
+                val rawNum = m.groupValues[1]
+                val kmVal = rawNum.replace(',', '.').toDoubleOrNull() ?: continue
+                val meters = kmVal * 1000.0
+                if (meters > bestMeters && kmVal <= 3000.0) {
+                    bestMeters = meters
+                    bestFormatted = "$rawNum km"
+                }
+            }
+            for (m in mRegex.findAll(p)) {
+                val rawNum = m.groupValues[1]
+                val meters = rawNum.toDoubleOrNull() ?: continue
+                if (meters > bestMeters && meters < 10000.0) {
+                    bestMeters = meters
+                    bestFormatted = "$rawNum m"
+                }
+            }
+        }
+        return bestFormatted
     }
 
     private fun extractArrivalTime(s: String): String {
@@ -438,30 +536,42 @@ object MapsNavSync {
         return m?.value ?: ""
     }
 
-    private fun extractDestination(pieces: List<String>): String {
-        val candidates = mutableListOf<String>()
-        pieces.forEach { raw ->
-            if (raw.isBlank()) return@forEach
-            raw.split("·", "•", "|", "\n", " - ").forEach { part ->
-                val p = part.trim()
-                if (p.length >= 2) candidates.add(p)
-            }
-        }
-        val noiseRegex = Regex(
-            """^(?:\d+\s*(?:min|m|h|hr|ora|ore|km|metri).*|arrivo.*|eta.*|esci.*|svolta.*|gira.*|mantieni.*|continua.*|prosegui.*|rotonda.*|uscita.*|in\s+\d+.*|tra\s+\d+.*|\d{1,2}:\d{2}|navigazione\s+su\s+android.*|navigazione\s+in\s+corso.*|navigazione\s+attiva.*|indicazioni.*|google\s+maps|maps|android\s+auto.*|connesso.*|collegato.*|traffico.*|chiudi.*|esci\s+dalla.*|tocca\s+per.*|in\s+esecuzione.*)$""",
+    private fun extractFinalDestination(summaryPieces: List<String>, allPieces: List<String>): String {
+        val explicitRegex = Regex(
+            """(?:navigazione\s+verso|in\s+auto\s+verso|destinazione:?|arrivo\s+a|driving\s+to|navigating\s+to)\s+([^·•|\n]+)""",
             RegexOption.IGNORE_CASE
         )
-        for (c in candidates) {
-            val cleaned = c
-                .replace(Regex("""^(?:navigazione\s+verso|in\s+auto\s+verso|driving\s+to|navigating\s+to|verso|direzione|to|destinazione:?)\s+""", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("""\s*\(\d+\s*min.*\)""", RegexOption.IGNORE_CASE), "")
-                .trim()
-            if (cleaned.length < 3) continue
-            if (noiseRegex.matches(cleaned)) continue
-            if (cleaned.all { it.isDigit() || it in ".,: -kmh'" }) continue
-            return cleaned.take(42)
+        for (p in allPieces) {
+            val m = explicitRegex.find(p)
+            if (m != null) {
+                val cleaned = cleanDestCandidate(m.groupValues[1])
+                if (cleaned.isNotBlank()) return cleaned
+            }
+        }
+
+        for (raw in summaryPieces) {
+            raw.split("·", "•", "|", "\n", " - ").forEach { part ->
+                val cleaned = cleanDestCandidate(part)
+                if (cleaned.isNotBlank()) return cleaned
+            }
         }
         return ""
+    }
+
+    private fun cleanDestCandidate(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("""^(?:navigazione\s+verso|verso|direzione|to|destinazione:?)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\(\d+\s*min.*\)""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (cleaned.length < 3 || isTechnicalString(cleaned)) return ""
+
+        val rejectRegex = Regex(
+            """^(?:\d+(?:[.,]\d+)?\s*(?:min(?:ut[oi]|s)?|m|mt|h|hr|or[ae]|km|mi|metri).*|arrivo.*|arr\..*|eta.*|\d{1,2}:\d{2}|via\s+.*|viale\s+.*|corso\s+.*|piazza\s+.*|piazzale\s+.*|largo\s+.*|vicolo\s+.*|strada\s+.*|lungomare\s+.*|calata\s+.*|salita\s+.*|passo\s+.*|ss\s*\d+.*|sp\s*\d+.*|sr\s*\d+.*|a\d{1,2}\b.*|esci.*|svolta.*|gira.*|mantieni.*|continua.*|prosegui.*|prendi.*|imbocca.*|tieni.*|rotonda.*|rotatoria.*|svincolo.*|uscita.*|in\s+\d+.*|tra\s+\d+.*|dopo\s+\d+.*|navigazione.*|indicazioni.*|google\s+maps|maps|android\s+auto.*|connesso.*|collegato.*|traffico.*|chiudi.*|tocca\s+per.*|in\s+esecuzione.*|in\s+corso.*)$""",
+            RegexOption.IGNORE_CASE
+        )
+        if (rejectRegex.matches(cleaned)) return ""
+        if (cleaned.all { it.isDigit() || it in ".,: -kmh'" }) return ""
+        return cleaned.take(36)
     }
 
     private fun detectTrafficLevel(colorInt: Int, text: String): TrafficLevel {
@@ -528,8 +638,8 @@ class MapsNavListenerService : NotificationListenerService() {
                 dbgLines.add(res.debugLine)
                 if (res.nav != null) {
                     if (bestNav == null ||
-                        (bestNav.etaMinutes == null && res.nav.etaMinutes != null) ||
-                        (bestNav.destination.isBlank() && res.nav.destination.isNotBlank())
+                        (bestNav.distanceText.isBlank() && res.nav.distanceText.isNotBlank()) ||
+                        (bestNav.etaMinutes == null && res.nav.etaMinutes != null)
                     ) {
                         bestNav = res.nav
                     }
